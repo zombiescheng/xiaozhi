@@ -1,0 +1,180 @@
+// 小智自建后台 · M1/M2 装配入口。
+package main
+
+import (
+	"context"
+	"flag"
+	"log"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"github.com/local/xiaozhi-server/internal/admin"
+	"github.com/local/xiaozhi-server/internal/audio"
+	"github.com/local/xiaozhi-server/internal/capability"
+	"github.com/local/xiaozhi-server/internal/config"
+	"github.com/local/xiaozhi-server/internal/history"
+	"github.com/local/xiaozhi-server/internal/music"
+	"github.com/local/xiaozhi-server/internal/pipeline"
+	"github.com/local/xiaozhi-server/internal/protocol"
+	"github.com/local/xiaozhi-server/internal/tool"
+	"github.com/local/xiaozhi-server/internal/web"
+)
+
+func main() {
+	cfgPath := flag.String("config", "configs/config.yaml", "配置文件路径")
+	flag.Parse()
+
+	log.SetFlags(log.LstdFlags | log.Lmicroseconds)
+	log.Println("=== 小智自建后台启动 (M1/M2) ===")
+
+	cfg, err := config.Load(*cfgPath)
+	if err != nil {
+		log.Fatalf("加载配置失败: %v", err)
+	}
+
+	// ---------- S1：注册所有能力实现，按配置选择 ----------
+	caps := capability.NewRegistry()
+	_ = caps.Register(capability.NewMockASR())
+	_ = caps.Register(capability.NewSherpaHTTPASR())
+	_ = caps.Register(capability.NewOpenAILLM())
+	_ = caps.Register(capability.NewMockLLM())
+	_ = caps.Register(capability.NewMockTTS())
+	_ = caps.Register(capability.NewHTTPTTS())
+
+	mustSelect(caps, capability.KindASR, cfg.Capabilities.ASR.Provider)
+	mustSelect(caps, capability.KindLLM, cfg.Capabilities.LLM.Provider)
+	mustSelect(caps, capability.KindTTS, cfg.Capabilities.TTS.Provider)
+
+	initCfg := map[capability.Kind]capability.Config{
+		capability.KindASR: capability.Config(cfg.Capabilities.ASR.AsMap()),
+		capability.KindLLM: capability.Config(cfg.Capabilities.LLM.AsMap()),
+		capability.KindTTS: capability.Config(cfg.Capabilities.TTS.AsMap()),
+	}
+	ctx := context.Background()
+	if err := caps.InitAll(ctx, initCfg); err != nil {
+		log.Fatalf("能力初始化失败: %v", err)
+	}
+	defer caps.CloseAll()
+
+	// ---------- M3：音乐能力（音源客户端 + 播放缓存） ----------
+	musicClient := music.NewClient(cfg.Music.SourceURL, cfg.Music.Quality)
+	musicStore := music.NewStore(cfg.Music.CacheTTLMin)
+	if cfg.Music.SourceURL != "" {
+		if h, e := musicClient.Health(ctx); e == nil {
+			log.Printf("音源服务在线: %v", h["platforms"])
+		} else {
+			log.Printf("音源服务暂不可达（%v），music_play 注册但仍会失败", e)
+		}
+	}
+
+	// ---------- S3：注册工具（配置 enabled 控制） ----------
+	tools := tool.NewRegistry()
+	for _, name := range cfg.Tools.Enabled {
+		switch name {
+		case "music_play":
+			_ = tools.Register(tool.NewMusicTool(musicClient, musicStore, cfg.Music.PlayBaseURL))
+		default:
+			log.Printf("未知工具 %s，已跳过", name)
+		}
+	}
+
+	// ---------- 音频编解码 ----------
+	var codec audio.Codec
+	switch cfg.Audio.Codec {
+	case "http":
+		codec = audio.NewHTTPCodec(cfg.Audio.CodecURL)
+	default:
+		codec = audio.NewNoopCodec()
+	}
+	log.Printf("音频编解码: %s", cfg.Audio.Codec)
+
+	// ---------- M3：对话记录存储 ----------
+	histPath := cfg.History.File
+	if histPath == "" {
+		histPath = "data/history.jsonl"
+	}
+	histStore, err := history.New(histPath, cfg.History.MaxRecords)
+	if err != nil {
+		log.Fatalf("对话记录存储初始化失败: %v", err)
+	}
+	log.Printf("对话记录: %s（当前 %d 条）", histPath, histStore.Count())
+
+	// ---------- 管线（先无 sender 构造，WS 层为每个连接注入） ----------
+	pipe := pipeline.New(caps, tools, codec, nil, cfg.Session.MemoryTurns).SetHistory(histStore)
+
+	// ---------- HTTP 路由：OTA + WS ----------
+	mux := http.NewServeMux()
+	ota := protocol.NewOTAHandler(cfg.Server.WebSocketURL, cfg.Protocol.OTAPath)
+	ota.Register(mux)
+	devices := protocol.NewDeviceRegistry()
+	ws := protocol.NewWSServer(cfg.Protocol.WSPath, pipe, cfg.Capabilities.ASR.SampleRate, devices)
+	ws.Register(mux)
+
+	// M3: 音乐拉流代理（设备从这个局域网地址取音频流）
+	mux.HandleFunc("/api/stream/", music.StreamHandler(musicStore))
+
+	// 管理 API（真实运行时数据）
+	adminAPI := admin.New(caps, tools, devices, cfg, *cfgPath, "M1/M2").
+		SetHistory(histStore).SetMusic(musicClient, musicStore)
+	adminAPI.Register(mux)
+
+	// 健康检查
+	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true,"service":"xiaozhi-server","phase":"M1/M2"}`))
+	})
+
+	// Vue3 管理台：嵌入二进制，访问 "/" 或 "/admin/" 都能打开。
+	// Handler 内部自行处理路径前缀与静态文件回退，无需 StripPrefix。
+	adminWeb := web.Handler()
+	mux.Handle("/admin/", adminWeb)
+	mux.Handle("/", adminWeb)
+
+	// CORS 中间件：允许本地演示页 / 配置台跨域调用。
+	// 家庭内网场景可接受；上公网时必须收紧为白名单 Origin。
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Access-Control-Allow-Origin", "*")
+		w.Header().Set("Access-Control-Allow-Methods", "GET,POST,OPTIONS")
+		w.Header().Set("Access-Control-Allow-Headers", "Content-Type,Device-Id,Client-Id,Authorization")
+		if r.Method == http.MethodOptions {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		mux.ServeHTTP(w, r)
+	})
+
+	srv := &http.Server{
+		Addr:              cfg.Server.ListenAddr,
+		Handler:           handler,
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+
+	// 优雅关闭
+	go func() {
+		sig := make(chan os.Signal, 1)
+		signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM)
+		<-sig
+		log.Println("收到退出信号，关闭服务...")
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(shutdownCtx)
+	}()
+
+	log.Printf("服务监听 %s", cfg.Server.ListenAddr)
+	log.Printf("OTA 地址: http://<本机IP>%s", cfg.Protocol.OTAPath)
+	log.Printf("WS  地址: %s", cfg.Server.WebSocketURL)
+	if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+		log.Fatalf("服务退出: %v", err)
+	}
+	log.Println("=== 服务已停止 ===")
+}
+
+func mustSelect(r *capability.Registry, kind capability.Kind, name string) {
+	if err := r.Select(kind, name); err != nil {
+		log.Fatalf("选择能力 %s/%s 失败: %v", kind, name, err)
+	}
+	log.Printf("启用能力: %s/%s", kind, name)
+}

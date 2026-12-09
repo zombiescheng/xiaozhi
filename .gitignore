@@ -1,0 +1,31 @@
+# 依赖与构建产物
+node_modules/
+bin/
+*.exe
+*.exe~
+
+# 本地大模型（约 229MB，自行下载）
+xiaozhi-server/models/*
+
+# 私有音源脚本（用户的核心资产，不入库）
+my-source.js
+
+# 运行时数据（对话记录等）
+xiaozhi-server/data/
+*.jsonl
+
+# Python 缓存
+__pycache__/
+*.pyc
+
+# 本地密钥/环境变量
+.env
+.env.*
+*.key
+*.pem
+
+# 编辑器/工具会话数据
+.workbuddy/
+.idea/
+.vscode/
+.DS_Store

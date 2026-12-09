@@ -1,0 +1,55 @@
+# 小智自建后台配置（M1/M2）
+# 注意：websocket_url 必须是设备能访问的局域网 IP，不能写 localhost。
+server:
+  listen_addr: ":8000"
+  websocket_url: "ws://192.168.1.100:8000/xiaozhi/v1/"
+
+protocol:
+  ws_path: "/xiaozhi/v1/"
+  ota_path: "/xiaozhi/ota/"
+
+capabilities:
+  # M2: sherpa-http = 独立 Python sherpa-onnx 服务；mock = 自检用
+  # 模型目录由 Python 服务的 ASR_MODEL_DIR 决定，默认 ./models/sensevoice/
+  # 下载：python python/download_model.py（自动下载到该目录）
+  asr:
+    provider: mock
+    sample_rate: 16000
+    language: zh
+    url: "http://127.0.0.1:8001/transcribe"
+    model_path: "./models/sensevoice/model.int8.onnx"
+  # OpenAI 兼容接口：DeepSeek / 通义 / 硅基流动 / OpenAI 均可
+  llm:
+    provider: openai
+    base_url: "https://api.deepseek.com/v1"
+    model: "deepseek-chat"
+    api_key_env: LLM_API_KEY
+  # mock = 自检；http = 外部 TTS 服务
+  tts:
+    provider: mock
+    voice: "zh-CN-XiaoxiaoNeural"
+    url: "http://127.0.0.1:8002/tts"
+
+tools:
+  enabled: ["music_play"]   # M3 启用音乐点播；知识库以后加 knowledge_query
+
+session:
+  memory_turns: 10
+
+audio:
+  # noop = Opus 帧透传（对接原生支持 Opus 的 ASR/TTS）；http = 外部编解码服务
+  codec: noop
+  codec_url: "http://127.0.0.1:8003"
+
+history:
+  # 对话记录（JSONL 追加写）；管理和查询见后台"对话记录"页
+  file: "data/history.jsonl"
+  max_records: 1000
+
+music:
+  # M3 音乐：Node 音源服务地址（先启动 music-source/server.mjs，端口 8010）
+  source_url: "http://127.0.0.1:8010"
+  # 下发给设备的拉流代理前缀——必须是设备能访问的局域网 IP，不能写 localhost
+  play_base_url: "http://192.168.1.100:8000"
+  quality: "128k"          # 128k / 320k / flac
+  cache_ttl_min: 30        # 播放直链缓存有效期

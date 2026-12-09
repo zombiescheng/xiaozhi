@@ -1,0 +1,98 @@
+package tool
+
+import (
+	"context"
+	"fmt"
+	"strings"
+
+	"github.com/local/xiaozhi-server/internal/music"
+	"github.com/local/xiaozhi-server/internal/session"
+)
+
+// musicTool 是 S3 插槽的第一个真实实现（M3）：语音点歌 → 音源搜索 → 播放地址 → 拉流代理。
+type musicTool struct {
+	client     *music.Client
+	store      *music.Store
+	playPrefix string // 下发给设备的 play_url 前缀，如 http://192.168.1.100:8000
+}
+
+// NewMusicTool 构造音乐工具。
+// playPrefix 是设备能访问到的本后台地址（局域网 IP，不能是 localhost）。
+func NewMusicTool(client *music.Client, store *music.Store, playPrefix string) Tool {
+	playPrefix = strings.TrimRight(playPrefix, "/")
+	return &musicTool{client: client, store: store, playPrefix: playPrefix}
+}
+
+func (t *musicTool) Name() string { return "music_play" }
+func (t *musicTool) Description() string {
+	return "播放用户想听的歌曲。当用户说'播放/来一首/放首 XX 歌'时调用。传入歌曲名或歌手名即可。"
+}
+func (t *musicTool) InputSchema() map[string]any {
+	return map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"keyword": map[string]any{"type": "string", "description": "歌曲名或歌手名，如'稻香'或'周杰伦'"},
+		},
+		"required": []string{"keyword"},
+	}
+}
+
+func (t *musicTool) Execute(ctx context.Context, args map[string]any, sess *session.Context) (Result, error) {
+	kw, _ := args["keyword"].(string)
+	if strings.TrimSpace(kw) == "" {
+		return Result{Content: "请告诉我你想听什么歌。", IsError: true}, nil
+	}
+
+	// 1. 搜索
+	songs, err := t.client.Search(ctx, kw)
+	if err != nil {
+		return Result{Content: "搜索音乐失败：" + err.Error(), IsError: true}, err
+	}
+	if len(songs) == 0 {
+		return Result{Content: fmt.Sprintf("没有找到《%s》相关的歌曲。", kw), IsError: true}, nil
+	}
+
+	// 2. 解析播放地址（第一首）；失败则尝试下一首（最多 3 首）
+	var playURL string
+	var chosen music.Song
+	var lastErr error
+	tried := 0
+	for _, s := range songs {
+		if tried >= 3 {
+			break
+		}
+		tried++
+		u, _, e := t.client.ResolveURL(ctx, s.ID, "")
+		if e == nil && u != "" {
+			playURL, chosen = u, s
+			break
+		}
+		lastErr = e
+	}
+	if playURL == "" {
+		msg := fmt.Sprintf("找到《%s》但播放地址解析失败。", kw)
+		if lastErr != nil {
+			msg += lastErr.Error()
+		}
+		return Result{Content: msg, IsError: true}, lastErr
+	}
+
+	// 3. 缓存直链，生产后台代理地址
+	id := t.store.Put(playURL, chosen.Name, chosen.Singer, "", chosen.Source)
+	proxyURL := t.playPrefix + "/api/stream/" + id
+
+	speech := fmt.Sprintf("好的，为你播放 %s，%s。", chosen.Name, chosen.Singer)
+	return Result{
+		Content: speech,
+		Data: map[string]any{
+			"play_url":  proxyURL,
+			"song":      chosen.Name,
+			"singer":    chosen.Singer,
+			"source":    chosen.Source,
+			"stream_id": id,
+			"keyword":   kw,
+		},
+	}, nil
+}
+
+var _ Tool = (*musicTool)(nil)

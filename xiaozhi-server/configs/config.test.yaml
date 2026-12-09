@@ -1,0 +1,34 @@
+# 本地端到端测试配置：全 mock，无需 API Key / 模型
+server:
+    listen_addr: ":8000"
+    websocket_url: "ws://127.0.0.1:8000/xiaozhi/v1/"
+protocol:
+    ws_path: "/xiaozhi/v1/"
+    ota_path: "/xiaozhi/ota/"
+capabilities:
+    asr:
+        provider: mock
+        sample_rate: 16000
+        mock_text: "播放稻香"
+    llm:
+        provider: mock
+        mock_prefix: "好的，为你播放"
+        base_url: https://api.deepseek.com/v1
+        model: deepseek-chat
+    tts:
+        provider: mock
+        mock_frames: 4
+tools:
+    enabled: ["music_play"]
+session:
+    memory_turns: 10
+audio:
+    codec: noop
+history:
+    file: "data/history.test.jsonl"
+    max_records: 1000
+music:
+    source_url: "http://127.0.0.1:8010"
+    play_base_url: "http://127.0.0.1:8000"
+    quality: "128k"
+    cache_ttl_min: 30

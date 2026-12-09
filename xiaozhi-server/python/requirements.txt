@@ -1,0 +1,14 @@
+# M2 本地 ASR 服务的可选依赖
+# MOCK 引擎无需任何依赖，直接 python sherpa_asr_server.py 即可自检。
+#
+# 真实识别（二选一）：
+#   pip install sherpa-onnx          # 官方推理运行时（推荐）
+#   pip install numpy                # sherpa-onnx 输入转换需要
+#
+# Opus 解码：av 自带 FFmpeg，Windows/NAS 都无需系统库（推荐）
+#   opuslib 备选，需系统 libopus（Linux/NAS 通常自带，Windows 常缺）
+sherpa-onnx
+numpy
+soundfile
+av
+opuslib

@@ -1,0 +1,363 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>小智后台管理台 · M1/M2</title>
+<style>
+  :root{
+    --bg:#f5f7fa; --card:#fff; --ink:#1f2430; --muted:#6b7280;
+    --line:#e5e9f0; --brand:#2563eb; --brand-soft:#eff4ff;
+    --up:#0e9f6e; --down:#7c3aed; --warn:#d97706; --err:#dc2626;
+    --shadow:0 1px 3px rgba(16,24,40,.06),0 8px 24px rgba(16,24,40,.04);
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);
+    font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+    font-size:14px;line-height:1.55}
+  .app{display:flex;min-height:100vh}
+  .side{width:232px;background:#111827;color:#cbd5e1;flex:0 0 auto;display:flex;flex-direction:column}
+  .brand{padding:20px 20px 16px;border-bottom:1px solid #1f2937}
+  .brand .logo{font-size:17px;font-weight:700;color:#fff;display:flex;align-items:center;gap:9px}
+  .brand .logo span{width:26px;height:26px;border-radius:7px;background:var(--brand);
+    display:flex;align-items:center;justify-content:center;font-size:14px;color:#fff}
+  .brand .ver{font-size:11px;color:#64748b;margin-top:6px}
+  .nav{padding:12px 10px;flex:1}
+  .nav a{display:flex;align-items:center;gap:11px;padding:10px 12px;border-radius:8px;
+    color:#94a3b8;text-decoration:none;font-size:13.5px;margin-bottom:3px;cursor:pointer;transition:.15s}
+  .nav a:hover{background:#1f2937;color:#e2e8f0}
+  .nav a.active{background:var(--brand);color:#fff;font-weight:600}
+  .nav a .ic{width:17px;text-align:center;font-size:14px}
+  .nav a .badge{margin-left:auto;font-size:10px;background:#334155;padding:1px 6px;border-radius:9px}
+  .nav a.active .badge{background:rgba(255,255,255,.22)}
+  .nav .sec{font-size:10.5px;color:#475569;padding:14px 12px 6px;letter-spacing:1px;text-transform:uppercase}
+  .side-foot{padding:14px 20px;border-top:1px solid #1f2937;font-size:11px;color:#64748b}
+  .main{flex:1;min-width:0;display:flex;flex-direction:column}
+  .top{height:60px;background:#fff;border-bottom:1px solid var(--line);display:flex;
+    align-items:center;justify-content:space-between;padding:0 28px}
+  .top h1{font-size:16px;margin:0;font-weight:650}
+  .conn{display:flex;align-items:center;gap:7px;font-size:12.5px;color:var(--muted)}
+  .dot{width:8px;height:8px;border-radius:50%;background:#9ca3af}
+  .dot.on{background:var(--up);box-shadow:0 0 0 3px rgba(14,159,110,.14)}
+  .dot.err{background:var(--err)}
+  .content{padding:26px 28px;flex:1;overflow:auto}
+  .page{display:none}
+  .page.active{display:block;animation:fade .25s ease}
+  @keyframes fade{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}
+  .cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:14px;margin-bottom:20px}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:12px;box-shadow:var(--shadow)}
+  .stat{padding:18px}
+  .stat .lab{font-size:12px;color:var(--muted);display:flex;align-items:center;gap:7px}
+  .stat .val{font-size:27px;font-weight:700;margin-top:8px;letter-spacing:-.5px}
+  .stat .val small{font-size:13px;font-weight:500;color:var(--muted);margin-left:3px}
+  .stat .foot{font-size:11px;color:#9ca3af;margin-top:6px}
+  .panel{padding:20px;margin-bottom:16px}
+  .panel h2{font-size:14px;margin:0 0 16px;font-weight:650;display:flex;align-items:center;gap:8px}
+  .panel h2 .tag{font-size:10px;font-weight:600;color:var(--brand);background:var(--brand-soft);
+    padding:2px 7px;border-radius:5px}
+  .grid2{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+  @media(max-width:900px){.grid2{grid-template-columns:1fr}}
+  table{width:100%;border-collapse:collapse;font-size:13px}
+  th{text-align:left;color:var(--muted);font-weight:600;font-size:11.5px;
+    padding:9px 10px;border-bottom:1px solid var(--line);text-transform:uppercase;letter-spacing:.4px}
+  td{padding:11px 10px;border-bottom:1px solid #f1f3f7}
+  tr:last-child td{border-bottom:0}
+  .pill{display:inline-block;padding:2px 9px;border-radius:6px;font-size:11.5px;font-weight:600}
+  .pill.on{background:#e7f8f1;color:var(--up)}
+  .pill.off{background:#f1f3f7;color:#9ca3af}
+  .pill.warn{background:#fdf3e3;color:var(--warn)}
+  .bar{height:7px;background:#eef1f5;border-radius:5px;overflow:hidden;margin-top:7px}
+  .bar i{display:block;height:100%;background:var(--brand);border-radius:5px;transition:width .4s}
+  .bar i.ok{background:var(--up)}
+  .kv{display:flex;justify-content:space-between;padding:9px 0;border-bottom:1px solid #f1f3f7;font-size:13px}
+  .kv:last-child{border:0}
+  .kv .k{color:var(--muted)}
+  .kv .v{font-weight:600;font-family:"SF Mono",Consolas,monospace;font-size:12.5px}
+  .empty{text-align:center;color:#9ca3af;padding:34px 10px;font-size:13px}
+  .empty .big{font-size:28px;opacity:.4;margin-bottom:8px}
+  .code{font-family:"SF Mono",Consolas,monospace;font-size:12px;background:#f8fafc;
+    border:1px solid var(--line);border-radius:8px;padding:13px;white-space:pre-wrap;word-break:break-all;color:#334155}
+  .note{font-size:12px;color:var(--muted);line-height:1.75;margin-top:12px}
+  .note b{color:var(--ink)}
+  .btn{border:0;background:var(--brand);color:#fff;padding:9px 16px;border-radius:8px;
+    font-size:13px;font-weight:600;cursor:pointer}
+  .btn:hover{background:#1d4ed8}
+  .btn.ghost{background:var(--brand-soft);color:var(--brand)}
+  .future{opacity:.62}
+  .future .lock{font-size:11px;color:var(--muted);background:#f1f3f7;padding:2px 8px;border-radius:5px;margin-left:8px}
+  .spinner{display:inline-block;width:13px;height:13px;border:2px solid var(--line);
+    border-top-color:var(--brand);border-radius:50%;animation:spin .7s linear infinite;vertical-align:middle}
+  @keyframes spin{to{transform:rotate(360deg)}}
+</style>
+</head>
+<body>
+<div class="app">
+  <aside class="side">
+    <div class="brand">
+      <div class="logo"><span>智</span>小智管理台</div>
+      <div class="ver" id="sideVer">自建后台 · M1/M2</div>
+    </div>
+    <nav class="nav">
+      <a data-page="overview" class="active"><span class="ic">◫</span>总览</a>
+      <a data-page="devices"><span class="ic">▣</span>设备<span class="badge" id="devBadge">0</span></a>
+      <a data-page="capabilities"><span class="ic">◇</span>能力配置</a>
+      <a data-page="tools"><span class="ic">⚒</span>工具<span class="badge" id="toolBadge">0</span></a>
+      <a data-page="music" class="future"><span class="ic">♫</span>音源与音乐<span class="lock">M3</span></a>
+      <a data-page="config"><span class="ic">⚙</span>系统配置</a>
+      <div class="sec">诊断</div>
+      <a data-page="diag"><span class="ic">◎</span>链路诊断</a>
+    </nav>
+    <div class="side-foot">数据实时读取自服务进程<br>自动刷新 · 2s</div>
+  </aside>
+
+  <div class="main">
+    <header class="top">
+      <h1 id="pageTitle">总览</h1>
+      <div class="conn"><span class="dot" id="dot"></span><span id="connText">连接中…</span></div>
+    </header>
+
+    <div class="content">
+      <!-- 总览 -->
+      <section class="page active" id="page-overview">
+        <div class="cards" id="statCards">
+          <div class="card stat"><div class="lab">运行状态</div><div class="val" id="s-phase">—</div><div class="foot">服务阶段</div></div>
+          <div class="card stat"><div class="lab">常驻内存</div><div class="val" id="s-mem">—<small>MB</small></div><div class="foot" id="s-memfoot">目标 &lt; 200MB</div></div>
+          <div class="card stat"><div class="lab">在线设备</div><div class="val" id="s-dev">—</div><div class="foot">当前 WS 连接</div></div>
+          <div class="card stat"><div class="lab">运行时长</div><div class="val" id="s-up">—</div><div class="foot" id="s-started">启动于 —</div></div>
+          <div class="card stat"><div class="lab">Goroutine</div><div class="val" id="s-gor">—</div><div class="foot">并发协程数</div></div>
+          <div class="card stat"><div class="lab">已注册工具</div><div class="val" id="s-tool">—</div><div class="foot">MCP function_call</div></div>
+        </div>
+        <div class="grid2">
+          <div class="card panel">
+            <h2>内存占用 <span class="tag">轻量目标</span></h2>
+            <div class="kv"><span class="k">堆分配 (HeapAlloc)</span><span class="v" id="m-heap">—</span></div>
+            <div class="kv"><span class="k">系统申请 (Sys)</span><span class="v" id="m-sys">—</span></div>
+            <div class="kv"><span class="k">累计分配 (TotalAlloc)</span><span class="v" id="m-total">—</span></div>
+            <div class="kv"><span class="k">GC 次数</span><span class="v" id="m-gc">—</span></div>
+            <div class="bar"><i id="m-bar" style="width:0%"></i></div>
+            <div class="note">对比社区后台全模块安装 <b>2–8GB</b>，本方案目标 &lt; 200MB。M2 接入真实本地 ASR 后需复测（模型内存独立在 Python 进程）。</div>
+          </div>
+          <div class="card panel">
+            <h2>服务地址</h2>
+            <div class="kv"><span class="k">监听地址</span><span class="v" id="c-listen">—</span></div>
+            <div class="kv"><span class="k">下发 WS 地址</span><span class="v" id="c-ws">—</span></div>
+            <div class="kv"><span class="k">OTA 路径</span><span class="v" id="c-ota">—</span></div>
+            <div class="note">设备配网填 <b>http://&lt;局域网IP&gt;:8000/xiaozhi/ota/</b> 即可接入，无需重烧固件。</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 设备 -->
+      <section class="page" id="page-devices">
+        <div class="card panel">
+          <h2>在线设备 <span class="tag" id="devCountTag">0 台</span></h2>
+          <table>
+            <thead><tr><th>会话 ID</th><th>设备 ID</th><th>状态</th><th>上行帧</th><th>下行帧</th><th>在线时长</th></tr></thead>
+            <tbody id="devBody"></tbody>
+          </table>
+          <div class="empty" id="devEmpty"><div class="big">▣</div>暂无设备连接<br><span style="font-size:11px">运行 test/live-demo.html 模拟一台设备后这里会实时显示</span></div>
+        </div>
+        <div class="card panel">
+          <h2>设备接入方式</h2>
+          <div class="note">
+            1. 长按设备进配网模式 → 连 <b>Xiaozhi-</b> 热点<br>
+            2. 浏览器打开配网页 → 高级选项 → 填 OTA 地址<br>
+            3. 保存重启 → 设备开机自动报到，拿到 WS 地址后连上后台<br>
+            <b>全程不重烧固件</b>（M3 音乐播放才需重烧专用固件）。WiFi 需 2.4GHz。
+          </div>
+        </div>
+      </section>
+
+      <!-- 能力配置 -->
+      <section class="page" id="page-capabilities">
+        <div class="card panel">
+          <h2>能力插件 <span class="tag">S1 插槽</span></h2>
+          <table>
+            <thead><tr><th>类型</th><th>当前启用</th><th>可选实现</th><th>状态</th></tr></thead>
+            <tbody id="capBody"></tbody>
+          </table>
+          <div class="note">换实现只需改配置 <b>provider</b> 字段并重启，内核代码零改动——这就是 S1 插槽的价值。声纹 / 知识库的接口也已预留。</div>
+        </div>
+      </section>
+
+      <!-- 工具 -->
+      <section class="page" id="page-tools">
+        <div class="card panel">
+          <h2>MCP 工具 <span class="tag">S3 插槽</span></h2>
+          <table>
+            <thead><tr><th>工具名</th><th>描述</th><th>参数</th></tr></thead>
+            <tbody id="toolBody"></tbody>
+          </table>
+          <div class="empty" id="toolEmpty"><div class="big">⚒</div>当前无已启用工具<br><span style="font-size:11px">M3 将启用 music_play；知识库以后加 knowledge_query</span></div>
+        </div>
+      </section>
+
+      <!-- 音源与音乐（M3 占位） -->
+      <section class="page" id="page-music">
+        <div class="card panel">
+          <h2>音源与音乐 <span class="tag">M3 预告</span></h2>
+          <div class="empty"><div class="big">♫</div>此模块将在 M3 接入<br><span style="font-size:11px">JS 音源脚本加载 / 播放地址解析 / 本地曲库兜底已在 PoC 验证通过</span></div>
+          <div class="note">
+            <b>已验证能力</b>：你的真实源脚本可加载，搜索「稻香」→ 解析播放地址 → 歌词，全链路通过。<br>
+            <b>M3 待做</b>：包装成 music_play 工具 + 拉流代理 + 重烧音乐固件。
+          </div>
+        </div>
+      </section>
+
+      <!-- 系统配置 -->
+      <section class="page" id="page-config">
+        <div class="card panel">
+          <h2>当前配置 <span class="tag">脱敏展示</span></h2>
+          <div class="code" id="cfgCode">加载中…</div>
+          <div class="note">API Key 仅展示环境变量名，不暴露明文。修改请编辑 <b>configs/config.yaml</b> 后重启服务。</div>
+        </div>
+      </section>
+
+      <!-- 链路诊断 -->
+      <section class="page" id="page-diag">
+        <div class="card panel">
+          <h2>链路诊断</h2>
+          <div class="note" style="margin-top:0">
+            完整通信链路：<b>OTA 报到 → WS 握手 → listen 收音 → ASR 识别 → LLM → TTS → 音频下行</b>。<br>
+            下面的演示页会模拟一台设备走完整个流程，并实时显示每一步的帧。
+          </div>
+          <div style="margin-top:16px">
+            <button class="btn" onclick="location.href='test/live-demo.html'">打开实时通信演示 →</button>
+          </div>
+        </div>
+      </section>
+    </div>
+  </div>
+</div>
+
+<script>
+const BASE = 'http://' + (location.hostname||'127.0.0.1') + ':8000';
+const dot = document.getElementById('dot');
+const connText = document.getElementById('connText');
+const titles = {overview:'总览',devices:'设备',capabilities:'能力配置',tools:'工具',
+  music:'音源与音乐',config:'系统配置',diag:'链路诊断'};
+
+document.querySelectorAll('.nav a[data-page]').forEach(function(a){
+  a.addEventListener('click', function(){
+    const p = a.dataset.page;
+    document.querySelectorAll('.nav a').forEach(function(x){x.classList.remove('active')});
+    document.querySelectorAll('.page').forEach(function(x){x.classList.remove('active')});
+    a.classList.add('active');
+    document.getElementById('page-'+p).classList.add('active');
+    document.getElementById('pageTitle').textContent = titles[p]||p;
+    refresh();
+  });
+});
+
+async function api(path){
+  const r = await fetch(BASE+path, {cache:'no-store'});
+  if(!r.ok) throw new Error('HTTP '+r.status);
+  return r.json();
+}
+
+function fmtDur(s){
+  if(s<60) return s+'s';
+  if(s<3600) return Math.floor(s/60)+'m '+(s%60)+'s';
+  return Math.floor(s/3600)+'h '+Math.floor(s%3600/60)+'m';
+}
+
+async function loadOverview(){
+  const d = await api('/api/admin/overview');
+  document.getElementById('s-phase').textContent = d.phase;
+  document.getElementById('s-mem').innerHTML = d.mem.alloc_mb+'<small>MB</small>';
+  document.getElementById('s-memfoot').textContent = '目标 < '+d.mem_target_mb+'MB';
+  document.getElementById('s-dev').textContent = d.online_devices;
+  document.getElementById('s-up').textContent = fmtDur(d.uptime_sec);
+  document.getElementById('s-started').textContent = '启动于 '+d.started_at.slice(11,19);
+  document.getElementById('s-gor').textContent = d.goroutines;
+  document.getElementById('s-tool').textContent = d.tool_count;
+  document.getElementById('m-heap').textContent = d.mem.heap_alloc_mb+' MB';
+  document.getElementById('m-sys').textContent = d.mem.sys_mb+' MB';
+  document.getElementById('m-total').textContent = d.mem.total_alloc_mb+' MB';
+  document.getElementById('m-gc').textContent = d.mem.gc_cycles;
+  const pct = Math.min(100, d.mem.alloc_mb/d.mem_target_mb*100);
+  const bar = document.getElementById('m-bar');
+  bar.style.width = pct+'%';
+  bar.className = d.mem.alloc_mb < d.mem_target_mb ? 'ok' : '';
+  document.getElementById('devBadge').textContent = d.online_devices;
+  document.getElementById('toolBadge').textContent = d.tool_count;
+}
+
+async function loadDevices(){
+  const d = await api('/api/admin/devices');
+  document.getElementById('devCountTag').textContent = d.count+' 台';
+  const body = document.getElementById('devBody');
+  body.innerHTML = '';
+  document.getElementById('devEmpty').style.display = d.count ? 'none' : 'block';
+  d.devices.forEach(function(dev){
+    const stateCls = dev.state==='idle' ? 'off' : 'on';
+    const tr = document.createElement('tr');
+    tr.innerHTML = '<td><code>'+dev.session_id+'</code></td>'+
+      '<td>'+(dev.device_id||'—')+'</td>'+
+      '<td><span class="pill '+stateCls+'">'+dev.state+'</span></td>'+
+      '<td>'+dev.frames_up+'</td><td>'+dev.frames_down+'</td>'+
+      '<td>'+dev.duration_sec+'s</td>';
+    body.appendChild(tr);
+  });
+}
+
+async function loadCapabilities(){
+  const d = await api('/api/admin/capabilities');
+  const body = document.getElementById('capBody');
+  body.innerHTML = '';
+  const icons = {asr:'耳朵 · 声音→文字', llm:'大脑 · 对话决策', tts:'嘴 · 文字→声音'};
+  d.capabilities.forEach(function(c){
+    const tr = document.createElement('tr');
+    const opts = c.registered.map(function(r){
+      return '<span class="pill '+(r===c.selected?'on':'off')+'" style="margin-right:5px">'+r+'</span>';
+    }).join('');
+    tr.innerHTML = '<td><b>'+c.kind.toUpperCase()+'</b><br><span style="font-size:11px;color:#9ca3af">'+(icons[c.kind]||'')+'</span></td>'+
+      '<td><span class="pill on">'+c.selected+'</span></td>'+
+      '<td>'+opts+'</td><td><span class="pill on">运行中</span></td>';
+    body.appendChild(tr);
+  });
+}
+
+async function loadTools(){
+  const d = await api('/api/admin/tools');
+  const body = document.getElementById('toolBody');
+  body.innerHTML = '';
+  document.getElementById('toolEmpty').style.display = d.tools.length ? 'none' : 'block';
+  d.tools.forEach(function(t){
+    const params = Object.keys(t.parameters && t.parameters.properties || {}).join(', ')||'—';
+    const tr = document.createElement('tr');
+    tr.innerHTML = '<td><code>'+t.name+'</code></td><td>'+t.description+'</td><td><code>'+params+'</code></td>';
+    body.appendChild(tr);
+  });
+}
+
+async function loadConfig(){
+  const d = await api('/api/admin/config');
+  document.getElementById('cfgCode').textContent = JSON.stringify(d, null, 2);
+  document.getElementById('c-listen').textContent = d.server.listen_addr;
+  document.getElementById('c-ws').textContent = d.server.websocket_url;
+  document.getElementById('c-ota').textContent = d.protocol.ota_path;
+}
+
+async function refresh(){
+  try{
+    await loadOverview();
+    dot.className = 'dot on';
+    connText.textContent = '服务在线 · 实时';
+  }catch(e){
+    dot.className = 'dot err';
+    connText.textContent = '服务未连接';
+    return;
+  }
+  const active = document.querySelector('.page.active').id.replace('page-','');
+  if(active==='devices') await loadDevices();
+  else if(active==='capabilities') await loadCapabilities();
+  else if(active==='tools') await loadTools();
+  else if(active==='config') await loadConfig();
+}
+
+refresh();
+setInterval(refresh, 2000);
+</script>
+</body>
+</html>

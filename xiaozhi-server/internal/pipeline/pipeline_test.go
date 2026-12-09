@@ -1,0 +1,132 @@
+package pipeline
+
+import (
+	"context"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/local/xiaozhi-server/internal/audio"
+	"github.com/local/xiaozhi-server/internal/capability"
+	"github.com/local/xiaozhi-server/internal/session"
+	"github.com/local/xiaozhi-server/internal/tool"
+)
+
+// captureSender 记录管线发出的帧与音频，验证全链路。
+type captureSender struct {
+	mu     sync.Mutex
+	texts  []map[string]any
+	audios [][]byte
+}
+
+func (c *captureSender) SendText(frame any) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	switch f := frame.(type) {
+	case map[string]any:
+		c.texts = append(c.texts, f)
+	}
+	return nil
+}
+func (c *captureSender) SendAudio(opus []byte) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.audios = append(c.audios, opus)
+	return nil
+}
+func (c *captureSender) hasFrameType(typ string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, f := range c.texts {
+		if f["type"] == typ {
+			return true
+		}
+	}
+	return false
+}
+
+func newTestPipeline(t *testing.T, speaker string) (*Pipeline, *captureSender) {
+	t.Helper()
+	caps := capability.NewRegistry()
+	_ = caps.Register(capability.NewMockASR())
+	_ = caps.Register(capability.NewMockLLM())
+	_ = caps.Register(capability.NewMockTTS())
+	_ = caps.Select(capability.KindASR, "mock")
+	_ = caps.Select(capability.KindLLM, "mock")
+	_ = caps.Select(capability.KindTTS, "mock")
+	_ = caps.InitAll(context.Background(), map[capability.Kind]capability.Config{
+		capability.KindASR: {"mock_text": "播放稻香"},
+		capability.KindLLM: {"mock_prefix": "好的，"},
+		capability.KindTTS: {"mock_frames": 2},
+	})
+	tools := tool.NewRegistry()
+	sender := &captureSender{}
+	p := New(caps, tools, audio.NewNoopCodec(), sender, 10).WithSender(sender)
+	return p, sender
+}
+
+func TestPipelineFullChain(t *testing.T) {
+	p, sender := newTestPipeline(t, "")
+	sess := session.NewContext("dev", "s1")
+	sess.SetSpeaker("爸爸", 0.9) // 验证 S2 透传：即使未来加声纹也不影响链路
+
+	// 模拟 listen start → 上行音频 → listen stop
+	if err := p.OnListen(context.Background(), sess, "start", "manual"); err != nil {
+		t.Fatal(err)
+	}
+	p.AppendAudio(sess, []byte("fake-opus"))
+	if err := p.OnListen(context.Background(), sess, "stop", "manual"); err != nil {
+		t.Fatal(err)
+	}
+
+	if !sender.hasFrameType("stt") {
+		t.Fatal("未发出 STT 帧")
+	}
+	if !sender.hasFrameType("tts") {
+		t.Fatal("未发出 TTS 帧")
+	}
+	if len(sender.audios) == 0 {
+		t.Fatal("未发出音频帧")
+	}
+	// 验证 TTS start/stop 状态机
+	hasStart, hasStop := false, false
+	sender.mu.Lock()
+	for _, f := range sender.texts {
+		if f["type"] == "tts" {
+			if f["state"] == "start" {
+				hasStart = true
+			}
+			if f["state"] == "stop" {
+				hasStop = true
+			}
+		}
+	}
+	sender.mu.Unlock()
+	if !hasStart || !hasStop {
+		t.Fatalf("TTS 状态机不完整: start=%v stop=%v", hasStart, hasStop)
+	}
+}
+
+func TestPipelineAbortCancelsRun(t *testing.T) {
+	p, _ := newTestPipeline(t, "")
+	sess := session.NewContext("dev", "s2")
+	_ = p.OnListen(context.Background(), sess, "start", "manual")
+	p.AppendAudio(sess, []byte("x"))
+
+	done := make(chan error, 1)
+	go func() {
+		done <- p.OnListen(context.Background(), sess, "stop", "manual")
+	}()
+	time.Sleep(10 * time.Millisecond)
+	p.OnAbort(sess, "wake_word_detected")
+
+	select {
+	case <-done:
+		// 正常结束或被取消都算通过
+	case <-time.After(2 * time.Second):
+		t.Fatal("abort 后对话未在合理时间内结束")
+	}
+	if sess.GetState() != session.StateIdle {
+		t.Fatalf("abort 后应回到 idle, got %v", sess.GetState())
+	}
+}

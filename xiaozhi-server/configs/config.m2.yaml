@@ -1,0 +1,30 @@
+# M2 联调配置：ASR 走真实 Python sherpa 服务（mock 引擎），LLM/TTS 用 mock
+server:
+  listen_addr: ":8000"
+  websocket_url: "ws://127.0.0.1:8000/xiaozhi/v1/"
+
+protocol:
+  ws_path: "/xiaozhi/v1/"
+  ota_path: "/xiaozhi/ota/"
+
+capabilities:
+  asr:
+    provider: sherpa-http
+    sample_rate: 16000
+    url: "http://127.0.0.1:8001/transcribe"
+    language: zh
+  llm:
+    provider: mock
+    mock_prefix: "识别到你说："
+  tts:
+    provider: mock
+    mock_frames: 4
+
+tools:
+  enabled: []
+
+session:
+  memory_turns: 10
+
+audio:
+  codec: noop

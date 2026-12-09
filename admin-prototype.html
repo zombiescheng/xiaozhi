@@ -1,0 +1,283 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>小智轻量后台 · 管理原型</title>
+<style>
+  :root{
+    --bg:#f5f6f8; --panel:#ffffff; --ink:#1f2329; --sub:#6b7280; --line:#e6e8eb;
+    --brand:#2563eb; --brand-soft:#eff4ff; --teal:#0d9488; --teal-soft:#e9f7f5;
+    --amber:#b45309; --amber-soft:#fdf3e3; --red:#dc2626; --green:#16a34a;
+    --radius:10px;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;background:var(--bg);color:var(--ink);font-size:14px;line-height:1.6}
+  .app{display:flex;min-height:100vh}
+  .side{width:216px;background:#111827;color:#cbd5e1;flex-shrink:0;position:sticky;top:0;height:100vh;overflow-y:auto}
+  .side .logo{padding:22px 20px;border-bottom:1px solid #1f2937}
+  .side .logo b{color:#fff;font-size:16px}
+  .side .logo span{display:block;font-size:11px;color:#64748b;margin-top:2px}
+  .nav{padding:12px 10px}
+  .nav .group{font-size:11px;color:#64748b;padding:14px 12px 6px;letter-spacing:.5px}
+  .nav a{display:flex;align-items:center;gap:10px;padding:9px 12px;border-radius:7px;color:#cbd5e1;text-decoration:none;cursor:pointer;font-size:13px;margin-bottom:2px}
+  .nav a:hover{background:#1f2937}
+  .nav a.on{background:var(--brand);color:#fff}
+  .nav a .dot{width:6px;height:6px;border-radius:50%;background:currentColor;opacity:.7}
+  .tag{font-size:10px;padding:1px 6px;border-radius:10px;margin-left:auto}
+  .tag.new{background:#065f46;color:#d1fae5}
+  .main{flex:1;padding:26px 32px;max-width:1180px}
+  .top{display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:22px}
+  .top h1{font-size:22px;font-weight:600}
+  .top p{color:var(--sub);font-size:13px;margin-top:3px}
+  .pill{background:var(--teal-soft);color:var(--teal);padding:6px 12px;border-radius:20px;font-size:12px}
+  .grid{display:grid;gap:16px}
+  .g4{grid-template-columns:repeat(4,1fr)}
+  .g3{grid-template-columns:repeat(3,1fr)}
+  .g2{grid-template-columns:repeat(2,1fr)}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:18px}
+  .card h3{font-size:14px;font-weight:600;margin-bottom:12px;display:flex;align-items:center;gap:8px}
+  .stat .num{font-size:26px;font-weight:600;line-height:1.2}
+  .stat .lbl{color:var(--sub);font-size:12px;margin-top:4px}
+  .stat .ok{color:var(--green);font-size:11px}
+  .badge{display:inline-block;font-size:11px;padding:2px 8px;border-radius:5px;font-weight:500}
+  .b-new{background:var(--teal-soft);color:var(--teal)}
+  .b-keep{background:var(--brand-soft);color:var(--brand)}
+  .b-drop{background:#f3f4f6;color:#9ca3af;text-decoration:line-through}
+  .row{display:flex;justify-content:space-between;align-items:center;padding:11px 0;border-bottom:1px solid var(--line)}
+  .row:last-child{border:none}
+  .row .l b{font-weight:500}
+  .row .l small{display:block;color:var(--sub);font-size:12px}
+  .btn{border:1px solid var(--line);background:#fff;color:var(--ink);padding:6px 12px;border-radius:6px;cursor:pointer;font-size:12px}
+  .btn:hover{border-color:var(--brand);color:var(--brand)}
+  .btn.pri{background:var(--brand);color:#fff;border-color:var(--brand)}
+  .btn.sm{padding:4px 10px;font-size:11px}
+  .btn:disabled{opacity:.5;cursor:not-allowed}
+  table{width:100%;border-collapse:collapse;font-size:13px}
+  th,td{text-align:left;padding:10px 8px;border-bottom:1px solid var(--line)}
+  th{color:var(--sub);font-weight:500;font-size:12px}
+  .sec{margin-bottom:18px}
+  .sec-t{font-size:13px;color:var(--sub);margin:22px 0 10px;font-weight:500}
+  .switch{width:34px;height:19px;background:#cbd5e1;border-radius:20px;position:relative;cursor:pointer;transition:.2s;display:inline-block;vertical-align:middle}
+  .switch::after{content:"";position:absolute;width:15px;height:15px;background:#fff;border-radius:50%;top:2px;left:2px;transition:.2s}
+  .switch.on{background:var(--teal)}
+  .switch.on::after{left:17px}
+  .steps{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+  .step{padding:8px 14px;border:1px solid var(--line);border-radius:7px;font-size:12px;background:#fafbfc}
+  .step.ok{border-color:#bbf7d0;background:#f0fdf4;color:var(--green)}
+  .step.fail{border-color:#fecaca;background:#fef2f2;color:var(--red)}
+  .arrow{color:var(--sub)}
+  .log{background:#0f172a;color:#94a3b8;font-family:ui-monospace,Consolas,monospace;font-size:11px;padding:14px;border-radius:8px;max-height:240px;overflow:auto;line-height:1.8}
+  .log .t{color:#64748b}.log .g{color:#4ade80}.log .y{color:#fbbf24}
+  .hint{background:var(--amber-soft);color:var(--amber);padding:10px 14px;border-radius:8px;font-size:12px;margin-top:12px}
+  .page{display:none}.page.on{display:block}
+  .field{margin-bottom:14px}
+  .field label{display:block;font-size:12px;color:var(--sub);margin-bottom:5px}
+  input,select{width:100%;padding:8px 10px;border:1px solid var(--line);border-radius:6px;font-size:13px;font-family:inherit;background:#fff;color:var(--ink)}
+  .two{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+  .desc{font-size:12px;color:var(--sub);margin-top:6px}
+  .foot{color:var(--sub);font-size:11px;text-align:center;padding:24px 0}
+</style>
+</head>
+<body>
+<div class="app">
+  <aside class="side">
+    <div class="logo"><b>小智 · 轻量后台</b><span>Home Assistant Edition</span></div>
+    <nav class="nav">
+      <div class="group">概览</div>
+      <a data-p="dash" class="on"><span class="dot"></span>总览</a>
+      <a data-p="device"><span class="dot"></span>设备管理</a>
+      <a data-p="chat"><span class="dot"></span>对话配置</a>
+      <div class="group">核心能力</div>
+      <a data-p="music"><span class="dot"></span>音源与音乐<span class="tag new">新</span></a>
+      <a data-p="tools"><span class="dot"></span>工具与自动化</a>
+      <div class="group">运维</div>
+      <a data-p="monitor"><span class="dot"></span>运行监控<span class="tag new">新</span></a>
+      <a data-p="system"><span class="dot"></span>系统设置</a>
+    </nav>
+  </aside>
+
+  <main class="main">
+
+    <!-- 总览 -->
+    <section class="page on" id="dash">
+      <div class="top"><div><h1>总览</h1><p>你的小智后台运行状态，一切正常</p></div><span class="pill">● 服务运行中</span></div>
+      <div class="grid g4 sec">
+        <div class="card stat"><div class="num">1</div><div class="lbl">在线设备</div><div class="ok">ESP32-S3 · 客厅</div></div>
+        <div class="card stat"><div class="num">6</div><div class="lbl">启用音源平台</div><div class="ok">kg kw tx wy mg qs</div></div>
+        <div class="card stat"><div class="num">1.4s</div><div class="lbl">平均对话延迟</div><div class="ok">↓ 比开源版快 2.1s</div></div>
+        <div class="card stat"><div class="num">86MB</div><div class="lbl">后台内存占用</div><div class="ok">↓ 开源版约 2GB</div></div>
+      </div>
+      <div class="grid g2">
+        <div class="card">
+          <h3>音乐链路健康度 <span class="badge b-new">新增</span></h3>
+          <div class="row"><div class="l"><b>在线音源</b><small>聆澜音源 v9.0.2 · 实时解析</small></div><span class="badge b-keep">正常</span></div>
+          <div class="row"><div class="l"><b>本地曲库兜底</b><small>Navidrome · 已入库 128 首</small></div><span class="badge b-keep">就绪</span></div>
+          <div class="row"><div class="l"><b>今日点歌</b><small>成功 12 次 / 失败 0 次</small></div><span class="badge b-keep">100%</span></div>
+        </div>
+        <div class="card">
+          <h3>最近播放</h3>
+          <div class="row"><div class="l"><b>稻香 · 周杰伦</b><small>10:24 · 酷我 128k · 小智播放</small></div><span class="badge b-keep">成功</span></div>
+          <div class="row"><div class="l"><b>晴天 · 周杰伦</b><small>09:58 · 酷狗 320k · 小智播放</small></div><span class="badge b-keep">成功</span></div>
+          <div class="row"><div class="l"><b>海阔天空 · Beyond</b><small>昨天 · 在线源超时 → 本地曲库</small></div><span class="badge b-new">已降级</span></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 设备管理 -->
+    <section class="page" id="device">
+      <div class="top"><div><h1>设备管理</h1><p>已绑定的 ESP32 设备与 OTA 地址</p></div><button class="btn pri">+ 添加设备</button></div>
+      <div class="card">
+        <table>
+          <tr><th>设备名</th><th>状态</th><th>固件</th><th>PSRAM</th><th>最后在线</th><th>操作</th></tr>
+          <tr><td><b>客厅小智</b><br><small>ESP32-S3</small></td><td><span class="badge b-keep">● 在线</span></td><td>v1.7.2-music</td><td>8MB</td><td>刚刚</td><td><button class="btn sm">日志</button> <button class="btn sm">重启</button></td></tr>
+          <tr><td><b>卧室小智</b><br><small>ESP32-S3</small></td><td><span class="badge b-drop">离线</span></td><td>v1.7.0</td><td>8MB</td><td>2 天前</td><td><button class="btn sm">OTA 升级</button></td></tr>
+        </table>
+        <div class="hint">OTA 地址：<code>http://NAS_IP:8080/xiaozhi/ota/</code> · 设备固件需为支持 MP3 播放的 music-player 分支</div>
+      </div>
+    </section>
+
+    <!-- 对话配置 -->
+    <section class="page" id="chat">
+      <div class="top"><div><h1>对话配置</h1><p>ASR / LLM / TTS 能力配置，全部可热切换</p></div></div>
+      <div class="grid g3 sec">
+        <div class="card"><h3>ASR 识别 <span class="badge b-keep">本地</span></h3>
+          <div class="field"><label>引擎</label><select><option>sherpa-onnx (SenseVoice)</option><option>sherpa-onnx (Zipformer 流式)</option><option>云端 API</option></select></div>
+          <div class="field"><label>模型</label><select><option>sense-voice-zh-en-int8</option></select></div>
+          <div class="desc">本地运行，内存约 300MB，不上云</div>
+        </div>
+        <div class="card"><h3>LLM 大模型 <span class="badge b-keep">云</span></h3>
+          <div class="field"><label>供应商</label><select><option>DeepSeek</option><option>阿里百炼</option><option>自定义 OpenAI 兼容</option></select></div>
+          <div class="field"><label>模型</label><input value="deepseek-chat"></div>
+          <div class="desc">OpenAI 兼容接口，随时换供应商</div>
+        </div>
+        <div class="card"><h3>TTS 合成 <span class="badge b-keep">云</span></h3>
+          <div class="field"><label>引擎</label><select><option>EdgeTTS（免费）</option><option>火山流式</option><option>阿里云</option></select></div>
+          <div class="field"><label>音色</label><select><option>zh-CN-XiaoxiaoNeural</option></select></div>
+          <div class="desc">流式返回，降低首包延迟</div>
+        </div>
+      </div>
+      <div class="card"><h3>链路测试</h3><div class="steps">
+        <span class="step ok">✓ VAD 正常 42ms</span><span class="arrow">→</span>
+        <span class="step ok">✓ ASR 正常 180ms</span><span class="arrow">→</span>
+        <span class="step ok">✓ LLM 正常 620ms</span><span class="arrow">→</span>
+        <span class="step ok">✓ TTS 正常 210ms</span><span class="arrow">→</span>
+        <button class="btn sm">重新测试</button>
+      </div></div>
+    </section>
+
+    <!-- 音源与音乐 -->
+    <section class="page" id="music">
+      <div class="top"><div><h1>音源与音乐</h1><p>管理你的 JS 音源脚本与本地曲库，小智点歌的核心</p></div><button class="btn pri">+ 上传 JS 源</button></div>
+      <div class="sec">
+        <div class="sec-t">在线音源 <span class="badge b-new">新增 · 替代 lxserver</span></div>
+        <div class="card">
+          <div class="row">
+            <div class="l"><b>聆澜音源(赞助版)[永久]</b><small>v9.0.2 · 远程 API · kg/kw/tx/wy/mg/qs · 支持 hires/master/flac24bit</small></div>
+            <div><span class="switch on"></span> <button class="btn sm">测试</button> <button class="btn sm">编辑</button></div>
+          </div>
+          <div class="row">
+            <div class="l"><b>酷狗音乐解锁版(永久)</b><small>v4.5.3 · 备用源 · 默认禁用</small></div>
+            <div><span class="switch"></span> <button class="btn sm">测试</button> <button class="btn sm">删除</button></div>
+          </div>
+          <div class="hint">API Key 已脱敏存储，仅本地/内网使用，不会上传到公网。源脚本文件已加入 .gitignore。</div>
+        </div>
+      </div>
+      <div class="sec">
+        <div class="sec-t">本地曲库兜底 <span class="badge b-new">新增 · P0</span></div>
+        <div class="card">
+          <div class="row">
+            <div class="l"><b>Navidrome 流媒体服务</b><small>http://NAS_IP:4533 · Subsonic 接口 · 已入库 128 首</small></div>
+            <div><span class="badge b-keep">● 已连接</span> <button class="btn sm">同步曲库</button></div>
+          </div>
+          <div class="row">
+            <div class="l"><b>降级策略</b><small>在线源失败 / 超时 2s → 自动切本地曲库同名歌曲</small></div>
+            <div><span class="switch on"></span></div>
+          </div>
+        </div>
+      </div>
+      <div class="sec">
+        <div class="sec-t">一键诊断 <span class="badge b-new">新增</span></div>
+        <div class="card">
+          <div class="steps">
+            <span class="step ok">✓ 加载源脚本</span><span class="arrow">→</span>
+            <span class="step ok">✓ 搜索「稻香」</span><span class="arrow">→</span>
+            <span class="step ok">✓ 解析播放地址</span><span class="arrow">→</span>
+            <span class="step ok">✓ 音频流可访问</span><span class="arrow">→</span>
+            <button class="btn sm pri">开始诊断</button>
+          </div>
+          <div class="desc" style="margin-top:12px">点歌失败时先用这个定位问题在哪一环，不用翻日志。</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 工具 -->
+    <section class="page" id="tools">
+      <div class="top"><div><h1>工具与自动化</h1><p>MCP 工具与快捷指令，保留必要扩展能力</p></div><button class="btn pri">+ 注册工具</button></div>
+      <div class="card">
+        <div class="row"><div class="l"><b>music（音乐）</b><small>search / play / control / status / random · 内置</small></div><span class="badge b-keep">内置</span></div>
+        <div class="row"><div class="l"><b>home_assistant</b><small>灯光、空调、窗帘控制 · 可选</small></div><span class="switch on"></span></div>
+        <div class="row"><div class="l"><b>weather</b><small>天气查询 · 云端 API</small></div><span class="switch on"></span></div>
+        <div class="row"><div class="l"><b>自定义 MCP Server</b><small>SSE / Streamable HTTP 接入</small></div><button class="btn sm">配置</button></div>
+      </div>
+      <div class="hint">舍弃：MCP 市场聚合、MCP 远程调用调试台、OpenClaw 智能体接入 —— 家庭场景用不上。</div>
+    </section>
+
+    <!-- 监控 -->
+    <section class="page" id="monitor">
+      <div class="top"><div><h1>运行监控</h1><p>轻量实时监控，替代社区的笨重监控台</p></div></div>
+      <div class="grid g4 sec">
+        <div class="card stat"><div class="num">86MB</div><div class="lbl">进程内存</div><div class="ok">稳定</div></div>
+        <div class="card stat"><div class="num">1.4s</div><div class="lbl">对话延迟</div><div class="ok">p95 1.9s</div></div>
+        <div class="card stat"><div class="num">98%</div><div class="lbl">在线源成功率</div><div class="ok">近 7 天</div></div>
+        <div class="card stat"><div class="num">0</div><div class="lbl">错误日志</div><div class="ok">近 24h</div></div>
+      </div>
+      <div class="card"><h3>实时日志</h3>
+        <div class="log">
+<span class="t">15:10:32</span> <span class="g">[WS]</span> 设备 客厅小智 已连接<br>
+<span class="t">15:10:35</span> <span class="g">[ASR]</span> 识别完成: 播放稻香 (182ms)<br>
+<span class="t">15:10:35</span> <span class="g">[MCP]</span> 调用 music.play<br>
+<span class="t">15:10:36</span> <span class="g">[SRC]</span> 搜索命中 kw: 稻香-周杰伦<br>
+<span class="t">15:10:36</span> <span class="g">[URL]</span> 解析成功 car-er.kuwo.cn (305ms)<br>
+<span class="t">15:10:36</span> <span class="g">[STREAM]</span> MP3 流已推送至设备<br>
+<span class="t">15:11:02</span> <span class="y">[SRC]</span> 在线源超时 → 切换本地曲库<br>
+<span class="t">15:11:03</span> <span class="g">[FALLBACK]</span> 本地曲库播放成功
+        </div>
+      </div>
+    </section>
+
+    <!-- 系统 -->
+    <section class="page" id="system">
+      <div class="top"><div><h1>系统设置</h1><p>安全、备份与运行时配置</p></div></div>
+      <div class="grid g2">
+        <div class="card"><h3>安全</h3>
+          <div class="field"><label>管理密码</label><input type="password" value="••••••••"></div>
+          <div class="row"><div class="l"><b>仅局域网访问</b><small>后台只绑 127.0.0.1 / 内网 IP</small></div><span class="switch on"></span></div>
+        </div>
+        <div class="card"><h3>配置与备份</h3>
+          <div class="row"><div class="l"><b>导出配置</b><small>config.yaml + 音源列表（不含 Key）</small></div><button class="btn sm">导出</button></div>
+          <div class="row"><div class="l"><b>导入配置</b><small>一键恢复到本机</small></div><button class="btn sm">导入</button></div>
+          <div class="row"><div class="l"><b>OTA 固件目录</b><small>本地固件文件管理</small></div><button class="btn sm">管理</button></div>
+        </div>
+      </div>
+      <div class="hint">无 MySQL、无 Redis、无 Java 服务 —— 所有状态存配置文件 + 单个轻量 SQLite（可选）。</div>
+    </section>
+
+    <div class="foot">小智轻量后台 · 交互原型 · 点击左侧导航切换页面</div>
+  </main>
+</div>
+<script>
+  document.querySelectorAll('.nav a').forEach(function(a){
+    a.addEventListener('click',function(){
+      document.querySelectorAll('.nav a').forEach(function(x){x.classList.remove('on')});
+      document.querySelectorAll('.page').forEach(function(x){x.classList.remove('on')});
+      a.classList.add('on');
+      document.getElementById(a.dataset.p).classList.add('on');
+    });
+  });
+  document.querySelectorAll('.switch').forEach(function(s){
+    s.addEventListener('click',function(){s.classList.toggle('on')});
+  });
+</script>
+</body>
+</html>

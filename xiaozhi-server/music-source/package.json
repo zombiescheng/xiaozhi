@@ -1,0 +1,13 @@
+{
+  "name": "xiaozhi-music-source",
+  "version": "1.0.0",
+  "private": true,
+  "description": "轻量 JS 音源 HTTP 服务：加载 LX 源脚本，提供 search/url/lyric 接口给 Go 后台",
+  "type": "module",
+  "scripts": {
+    "start": "node server.mjs"
+  },
+  "dependencies": {
+    "inki-music-api": "^2.0.7"
+  }
+}
