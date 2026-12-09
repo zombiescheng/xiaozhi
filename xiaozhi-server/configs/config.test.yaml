@@ -1,23 +1,29 @@
 # 本地端到端测试配置：全 mock，无需 API Key / 模型
+
 server:
     listen_addr: ":8000"
-    websocket_url: "ws://127.0.0.1:8000/xiaozhi/v1/"
+    websocket_url: "ws://192.168.3.7:8000/xiaozhi/v1/"
 protocol:
     ws_path: "/xiaozhi/v1/"
     ota_path: "/xiaozhi/ota/"
 capabilities:
     asr:
-        provider: mock
+        provider: sherpa-http
         sample_rate: 16000
-        mock_text: "播放稻香"
+        language: zh
+        url: "http://127.0.0.1:8001/transcribe"
     llm:
-        provider: mock
+        provider: openai
         mock_prefix: "好的，为你播放"
-        base_url: https://api.deepseek.com/v1
-        model: deepseek-chat
+        base_url: http://192.168.3.14:3000/v1
+        model: gpt-6-sol
+        # 密钥不入库：本地写在 .env 的 XIAOZHI_LLM_API_KEY，启动脚本自动加载；
+        # 也可在管理台「模型配置」里填写（会写回本文件，注意不要提交）。
+        api_key_env: XIAOZHI_LLM_API_KEY
     tts:
-        provider: mock
-        mock_frames: 4
+        provider: http
+        url: "http://127.0.0.1:8002/tts"
+        voice: "zh-CN-XiaoxiaoNeural"
 tools:
     enabled: ["music_play"]
 session:

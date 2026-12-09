@@ -32,6 +32,7 @@ M2 本地语音识别服务（独立进程，供 Go 内核通过 HTTP 调用）�
 
 import base64
 import json
+import math
 import os
 import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -55,19 +56,22 @@ def decode_opus(opus_bytes: bytes, sample_rate: int = 16000) -> bytes:
         return b""
     errs = []
     # ① av：pip install av，自带 FFmpeg 解码器，跨平台最稳
+    #    注意 opus 解码器固定输出 48k，必须重采样到目标采样率（通常是 16k）
     try:
         import av
         ctx = av.codec.Codec("opus", "r").create()
-        ctx.sample_rate = sample_rate
         ctx.layout = "mono"
         ctx.open()
-        frames = ctx.decode(av.Packet(opus_bytes))
-        if frames:
-            # to_ndarray 返回 float32 (-1..1)，转成 sherpa 需要的 int16 PCM
-            arr = frames[0].to_ndarray()
-            if arr.ndim > 1:
-                arr = arr[0]
-            return (arr * 32767).astype("<i2").tobytes()
+        resampler = av.AudioResampler(format="s16", layout="mono", rate=sample_rate)
+        out = b""
+        for decoded in ctx.decode(av.Packet(opus_bytes)):
+            for r in resampler.resample(decoded):
+                arr = r.to_ndarray()
+                if arr.ndim > 1:
+                    arr = arr[0]
+                out += arr.astype("<i2").tobytes()
+        if out:
+            return out
     except Exception as e:
         errs.append(f"av={e}")
     # ② opuslib：Linux/NAS 通常自带 libopus，Windows 上需另装
@@ -81,6 +85,98 @@ def decode_opus(opus_bytes: bytes, sample_rate: int = 16000) -> bytes:
     if ENGINE == "mock":
         return b"\x00\x00" * (sample_rate // 50)  # 占位静音帧
     raise RuntimeError("Opus 解码失败，请安装 av 或 opuslib；" + "; ".join(errs))
+
+
+def decode_opus_frames(opus_frames, sample_rate: int = 16000) -> bytes:
+    """逐帧解码 Opus → PCM(int16)。
+
+    Opus 是变长帧，解码器必须一帧一帧喂；把多帧拼成一个包会让 av/opuslib
+    报 "Invalid data found"。Go 侧用 2 字节大端前缀保留帧边界后按帧传来，
+    这里逐帧解码并把 PCM 按顺序拼接。兼容只有 opus_base64 的旧请求。
+    """
+    if not opus_frames:
+        return b""
+    errs = []
+    try:
+        import av
+        import numpy as np
+        # 关键：av 的 opus 解码器内部固定 48kHz，即使设 ctx.sample_rate=16000
+        # 也无效，解出的帧是 2880 样本@48k（=60ms）。必须显式重采样到 16k，
+        # 否则 48k 数据被当 16k 用，音频拉长 3 倍——ASR 和 VAD 节奏全乱。
+        ctx = av.codec.Codec("opus", "r").create()
+        ctx.layout = "mono"
+        ctx.open()
+        resampler = av.AudioResampler(format="s16", layout="mono", rate=sample_rate)
+        pcm_parts = []
+        silence_samples = sample_rate * 60 // 1000  # 一帧 60ms 的静音样本数
+        for frame_b64 in opus_frames:
+            packet = base64.b64decode(frame_b64) if frame_b64 else b""
+            if not packet:
+                pcm_parts.append(np.zeros(silence_samples, dtype="<i2"))
+                continue
+            try:
+                decoded = ctx.decode(av.Packet(packet))
+            except Exception:
+                decoded = []
+            if not decoded:
+                # 静音帧（DTX/CNG，几字节）解码无输出，按静音补一帧
+                pcm_parts.append(np.zeros(silence_samples, dtype="<i2"))
+                continue
+            for out in decoded:
+                for resampled in resampler.resample(out):
+                    arr = resampled.to_ndarray()
+                    if arr.ndim > 1:
+                        arr = arr[0]
+                    pcm_parts.append(arr)
+        # 冲刷重采样器尾部残留
+        for resampled in resampler.resample(None):
+            arr = resampled.to_ndarray()
+            if arr.ndim > 1:
+                arr = arr[0]
+            pcm_parts.append(arr)
+        if pcm_parts:
+            return np.concatenate(pcm_parts).astype("<i2").tobytes()
+    except Exception as e:
+        errs.append(f"av={e}")
+    try:
+        import opuslib
+        decoder = opuslib.Decoder(sample_rate, 1)
+        frame_size = sample_rate // 50
+        out = b""
+        for frame_b64 in opus_frames:
+            packet = base64.b64decode(frame_b64) if frame_b64 else b""
+            if packet:
+                out += decoder.decode(packet, frame_size)
+        if out:
+            return out
+    except Exception as e:
+        errs.append(f"opuslib={e}")
+    raise RuntimeError("Opus 逐帧解码失败，请安装 av 或 opuslib；" + "; ".join(errs))
+
+# ---------- VAD：Silero 神经网络端点检测 ----------
+# 参考 xinnan-tech/xiaozhi-esp32-server 的默认方案。真机固定码率下静音帧
+# 也有 147 字节，帧大小/RMS 都不可靠；Silero VAD 对语音 prob≈0.98、静音≈0.01。
+# 按 session 维护跨帧状态（hidden/context/滑动窗口/静音计时）。
+import silero_vad as _vad_mod
+
+
+def vad_process(session_id, opus_frames, sample_rate=16000, reset=False):
+    """接收新到的一帧 Opus，解码成 PCM 后喂 Silero VAD，返回判停结果。"""
+    if reset:
+        _vad_mod.reset_state(session_id)
+    state = _vad_mod.get_state(session_id)
+    # 逐帧解码 Opus → PCM（Opus 变长帧必须逐帧送解码器）
+    pcm = decode_opus_frames(opus_frames or [], sample_rate)
+    is_voice, should_stop, prob = _vad_mod.is_vad(pcm, state, sample_rate)
+    result = {
+        "ok": True,
+        "is_voice": bool(is_voice),
+        "stop": bool(should_stop),
+        "prob": round(prob, 3),
+    }
+    result.update(_vad_mod.stats(state))
+    return result
+
 
 # ---------- sherpa-onnx 识别 ----------
 _sherpa_recognizer = None
@@ -158,21 +254,39 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         if self.path.startswith("/healthz"):
-            self._send_json({"ok": True, "engine": ENGINE, "model": MODEL_DIR})
+            self._send_json({
+                "ok": True, "engine": ENGINE, "model": MODEL_DIR,
+                "vad": "silero", "vad_model": _vad_mod.MODEL_PATH,
+            })
         else:
             self._send_json({"ok": False, "error": "not found"}, 404)
 
     def do_POST(self):
-        if self.path != "/transcribe":
+        if self.path not in ("/transcribe", "/vad"):
             self._send_json({"ok": False, "error": "not found"}, 404)
             return
         try:
             length = int(self.headers.get("Content-Length", "0"))
             data = json.loads(self.rfile.read(length).decode("utf-8"))
-            opus_b64 = data.get("opus_base64", "")
             sample_rate = int(data.get("sample_rate", 16000))
-            opus_bytes = base64.b64decode(opus_b64) if opus_b64 else b""
-            pcm = decode_opus(opus_bytes, sample_rate)
+            opus_frames = data.get("opus_frames")
+
+            # /vad：服务端端点检测（Silero VAD），按 session 维护跨帧状态
+            if self.path == "/vad":
+                session_id = data.get("session", "default")
+                reset = bool(data.get("reset", False))
+                result = vad_process(session_id, opus_frames, sample_rate, reset)
+                self._send_json(result)
+                return
+
+            if opus_frames:
+                # 新协议：逐帧解码（Opus 变长帧必须逐帧送解码器）
+                pcm = decode_opus_frames(opus_frames, sample_rate)
+            else:
+                # 兼容旧协议：单帧整块解码
+                opus_b64 = data.get("opus_base64", "")
+                opus_bytes = base64.b64decode(opus_b64) if opus_b64 else b""
+                pcm = decode_opus(opus_bytes, sample_rate)
             text = recognize(pcm, sample_rate)
             self._send_json({"ok": True, "text": text})
         except Exception as e:
@@ -191,6 +305,13 @@ def main():
         except Exception as e:
             print(f"[asr] 模型加载失败，请检查 ASR_MODEL_DIR/ASR_TOKENS: {e}", flush=True)
             sys.exit(1)
+    # 预加载 VAD 模型（首次推理会有几十毫秒开销，提前加载避免首帧抖动）
+    try:
+        _vad_mod.get_session()
+        print(f"[asr] Silero VAD 模型加载成功: {_vad_mod.MODEL_PATH}", flush=True)
+    except Exception as e:
+        print(f"[asr] VAD 模型加载失败（auto 模式判停将不可用）: {e}", flush=True)
+
     server = ThreadingHTTPServer((LISTEN, PORT), Handler)
     print(f"[asr] 服务就绪 http://{LISTEN}:{PORT}/transcribe", flush=True)
     server.serve_forever()

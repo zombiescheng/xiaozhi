@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"runtime"
+	"strconv"
 	"sync"
 	"time"
 
@@ -18,17 +19,24 @@ import (
 
 // Server 管理 API 服务。
 type Server struct {
-	caps      *capability.Registry
-	tools     *tool.Registry
-	devices   *protocol.DeviceRegistry
-	cfg       *config.Config
-	cfgPath   string
+	caps        *capability.Registry
+	tools       *tool.Registry
+	devices     *protocol.DeviceRegistry
+	cfg         *config.Config
+	cfgPath     string
 	history     *history.Store // M3: 对话记录
 	musicClient *music.Client  // M3: 音源服务客户端
 	musicStore  *music.Store   // M3: 播放缓存
+	logBuf      *LogBuffer     // 运行日志环形缓冲（管理台实时查看）
 	mu          sync.RWMutex   // 保护热更新时对 cfg 的读写
 	startedAt   time.Time
 	phase       string
+}
+
+// SetLogBuffer 注入日志缓冲。
+func (s *Server) SetLogBuffer(b *LogBuffer) *Server {
+	s.logBuf = b
+	return s
 }
 
 // SetHistory 注入对话记录存储。
@@ -72,6 +80,42 @@ func (s *Server) Register(mux *http.ServeMux) {
 	mux.HandleFunc("/api/admin/music/status", s.musicStatus)
 	mux.HandleFunc("/api/admin/music/search", s.musicSearch)
 	mux.HandleFunc("/api/admin/music/streams", s.musicStreams)
+	mux.HandleFunc("/api/admin/logs", s.logs)
+	mux.HandleFunc("/api/admin/logs/clear", s.logsClear)
+}
+
+// logs 返回内存中的最近日志行，管理台「运行日志」页轮询此接口。
+func (s *Server) logs(w http.ResponseWriter, r *http.Request) {
+	limit := 200
+	if v := r.URL.Query().Get("limit"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 && n <= 5000 {
+			limit = n
+		}
+	}
+	lines := []string{}
+	total := 0
+	if s.logBuf != nil {
+		lines = s.logBuf.Snapshot(limit)
+		total = s.logBuf.Total()
+	}
+	writeJSON(w, map[string]any{
+		"lines":      lines,
+		"total":      total,
+		"uptime_sec": int(time.Since(s.startedAt).Seconds()),
+		"phase":      s.phase,
+	})
+}
+
+// logsClear 清空内存日志缓冲。
+func (s *Server) logsClear(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if s.logBuf != nil {
+		s.logBuf.Clear()
+	}
+	writeJSON(w, map[string]any{"ok": true})
 }
 
 func writeJSON(w http.ResponseWriter, v any) {
@@ -84,22 +128,22 @@ func (s *Server) overview(w http.ResponseWriter, r *http.Request) {
 	var m runtime.MemStats
 	runtime.ReadMemStats(&m)
 	writeJSON(w, map[string]any{
-		"phase":        s.phase,
-		"uptime_sec":   int64(time.Since(s.startedAt).Seconds()),
-		"started_at":   s.startedAt.Format(time.RFC3339),
-		"goroutines":   runtime.NumGoroutine(),
+		"phase":      s.phase,
+		"uptime_sec": int64(time.Since(s.startedAt).Seconds()),
+		"started_at": s.startedAt.Format(time.RFC3339),
+		"goroutines": runtime.NumGoroutine(),
 		"mem": map[string]any{
-			"alloc_mb":      roundMB(m.Alloc),
-			"heap_alloc_mb": roundMB(m.HeapAlloc),
-			"sys_mb":        roundMB(m.Sys),
+			"alloc_mb":       roundMB(m.Alloc),
+			"heap_alloc_mb":  roundMB(m.HeapAlloc),
+			"sys_mb":         roundMB(m.Sys),
 			"total_alloc_mb": roundMB(m.TotalAlloc),
-			"gc_cycles":     m.NumGC,
+			"gc_cycles":      m.NumGC,
 		},
-		"mem_target_mb": 200,
+		"mem_target_mb":  200,
 		"online_devices": s.devices.Count(),
-		"tool_count":    len(s.tools.Specs()),
-		"listen_addr":   s.cfg.Server.ListenAddr,
-		"ws_url":        s.cfg.Server.WebSocketURL,
+		"tool_count":     len(s.tools.Specs()),
+		"listen_addr":    s.cfg.Server.ListenAddr,
+		"ws_url":         s.cfg.Server.WebSocketURL,
 	})
 }
 
@@ -159,10 +203,10 @@ func (s *Server) configInfo(w http.ResponseWriter, r *http.Request) {
 				"url":         s.cfg.Capabilities.ASR.URL,
 			},
 			"llm": map[string]any{
-				"provider":  s.cfg.Capabilities.LLM.Provider,
-				"base_url":  s.cfg.Capabilities.LLM.BaseURL,
-				"model":     s.cfg.Capabilities.LLM.Model,
-				"api_key":   mask(s.cfg.Capabilities.LLM.APIKeyEnv),
+				"provider": s.cfg.Capabilities.LLM.Provider,
+				"base_url": s.cfg.Capabilities.LLM.BaseURL,
+				"model":    s.cfg.Capabilities.LLM.Model,
+				"api_key":  mask(s.cfg.Capabilities.LLM.APIKeyEnv),
 			},
 			"tts": map[string]any{
 				"provider": s.cfg.Capabilities.TTS.Provider,
@@ -170,7 +214,7 @@ func (s *Server) configInfo(w http.ResponseWriter, r *http.Request) {
 				"url":      s.cfg.Capabilities.TTS.URL,
 			},
 		},
-		"tools": map[string]any{"enabled": s.cfg.Tools.Enabled},
+		"tools":   map[string]any{"enabled": s.cfg.Tools.Enabled},
 		"session": map[string]any{"memory_turns": s.cfg.Session.MemoryTurns},
 		"audio": map[string]any{
 			"codec":     s.cfg.Audio.Codec,

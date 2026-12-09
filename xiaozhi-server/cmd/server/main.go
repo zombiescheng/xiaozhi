@@ -4,10 +4,12 @@ package main
 import (
 	"context"
 	"flag"
+	"io"
 	"log"
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -28,6 +30,9 @@ func main() {
 	flag.Parse()
 
 	log.SetFlags(log.LstdFlags | log.Lmicroseconds)
+	// 同时写入标准输出和管理台内存缓冲：日志文件与网页日志页都能看到同一份日志。
+	logBuf := admin.NewLogBuffer(3000)
+	log.SetOutput(io.MultiWriter(os.Stderr, logBuf))
 	log.Println("=== 小智自建后台启动 (M1/M2) ===")
 
 	cfg, err := config.Load(*cfgPath)
@@ -103,7 +108,10 @@ func main() {
 	log.Printf("对话记录: %s（当前 %d 条）", histPath, histStore.Count())
 
 	// ---------- 管线（先无 sender 构造，WS 层为每个连接注入） ----------
-	pipe := pipeline.New(caps, tools, codec, nil, cfg.Session.MemoryTurns).SetHistory(histStore)
+	// VAD：auto 模式下设备端不判停，由 Python Silero VAD 服务端做端点检测。
+	vadClient := capability.NewVADHTTPClient("http://127.0.0.1:8001/vad")
+	pipe := pipeline.New(caps, tools, codec, nil, cfg.Session.MemoryTurns).
+		SetHistory(histStore).SetVAD(vadClient)
 
 	// ---------- HTTP 路由：OTA + WS ----------
 	mux := http.NewServeMux()
@@ -118,7 +126,7 @@ func main() {
 
 	// 管理 API（真实运行时数据）
 	adminAPI := admin.New(caps, tools, devices, cfg, *cfgPath, "M1/M2").
-		SetHistory(histStore).SetMusic(musicClient, musicStore)
+		SetHistory(histStore).SetMusic(musicClient, musicStore).SetLogBuffer(logBuf)
 	adminAPI.Register(mux)
 
 	// 健康检查
@@ -136,6 +144,13 @@ func main() {
 	// CORS 中间件：允许本地演示页 / 配置台跨域调用。
 	// 家庭内网场景可接受；上公网时必须收紧为白名单 Origin。
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// 设备侧请求日志：OTA / WS 的每次访问都记录，便于排查设备是否报到、
+		// 是否用了错误的方法或路径（例如漏了末尾斜杠）。
+		if strings.HasPrefix(r.URL.Path, "/xiaozhi/") {
+			log.Printf("[http] %s %s device=%s client=%s ua=%s remote=%s",
+				r.Method, r.URL.Path, r.Header.Get("Device-Id"),
+				r.Header.Get("Client-Id"), r.Header.Get("User-Agent"), r.RemoteAddr)
+		}
 		w.Header().Set("Access-Control-Allow-Origin", "*")
 		w.Header().Set("Access-Control-Allow-Methods", "GET,POST,OPTIONS")
 		w.Header().Set("Access-Control-Allow-Headers", "Content-Type,Device-Id,Client-Id,Authorization")

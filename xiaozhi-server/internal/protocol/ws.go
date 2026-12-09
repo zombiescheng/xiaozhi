@@ -13,6 +13,10 @@ import (
 	"github.com/local/xiaozhi-server/internal/session"
 )
 
+// vadSilenceFrames: auto 模式下连续静音多少帧后判停。
+// 60ms/帧，20 帧约 1.2 秒——既能覆盖说话中的短停顿，也不会让用户等太久。
+const vadSilenceFrames = 20
+
 var upgrader = websocket.Upgrader{
 	ReadBufferSize:  4096,
 	WriteBufferSize: 4096,
@@ -112,11 +116,26 @@ func (s *WSServer) handle(w http.ResponseWriter, r *http.Request) {
 				log.Printf("[ws] 处理文本帧失败 session=%s: %v", sid, err)
 			}
 		case websocket.BinaryMessage:
+			// 只在真正收音时处理上行帧。播放/思考/idle 期间设备仍会推流，
+			// 内容多为扬声器回声；若喂给 Silero VAD 会把小智自己的声音
+			// 判成用户语音，导致自己说话时反复触发聆听。
+			if sess.GetState() != session.StateListening {
+				continue
+			}
 			// 上行 Opus 帧（v1 裸 Opus）；v2/v3 带头部，M1 先按 v1 处理，
 			// 后续按需在 decodeBinaryFrame 里剥离头部。
 			opus := decodeBinaryFrame(data)
 			s.pipe.AppendAudio(sess, opus)
 			s.devices.AddFrames(sid, 1, 0)
+			// auto/realtime 模式：设备端不判停，由服务端 VAD 检测静音后
+			// 自动补一个 listen stop，触发 ASR→LLM→TTS 一轮。
+			// 用带 sender 的管线视图，回复才能发回本连接。
+			if s.pipe.CheckVAD(sess, vadSilenceFrames) {
+				pipe := s.pipe.WithSender(sender)
+				if err := pipe.OnListen(r.Context(), sess, "stop", "auto-vad"); err != nil {
+					log.Printf("[ws] VAD 判停后处理失败 session=%s: %v", sid, err)
+				}
+			}
 		}
 	}
 }

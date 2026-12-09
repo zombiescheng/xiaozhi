@@ -6,8 +6,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/local/xiaozhi-server/internal/audio"
 	"github.com/local/xiaozhi-server/internal/capability"
@@ -29,17 +32,38 @@ type Pipeline struct {
 	codec       audio.Codec
 	sender      Sender
 	memoryTurns int
-	history     *history.Store // M3: 对话记录；nil 表示不记录
+	history     *history.Store            // M3: 对话记录；nil 表示不记录
+	vadClient   *capability.VADHTTPClient // Silero VAD 端点检测（auto 模式服务端判停）
 
 	// 每会话的音频缓冲与打断信号。
 	// 用指针以便 WithSender 克隆管线视图时共享同一把锁（避免 copy lock 竞态）。
-	state    *pipelineState
+	state *pipelineState
 }
 
 type pipelineState struct {
-	mu      sync.Mutex
-	buffers map[string][]byte
-	aborts  map[string]context.CancelFunc
+	mu       sync.Mutex
+	buffers  map[string][]byte
+	aborts   map[string]context.CancelFunc
+	vad      map[string]*vadSession // auto 模式的端点检测状态（按 session 隔离）
+	cooldown map[string]time.Time   // TTS 结束后的短暂冷却：拒绝设备拾回尾音触发的 listen
+}
+
+// vadSession 记录一轮 auto 收音的有声/静音统计。
+// 设备固件在 mode=auto 下不判停（端侧不判停），改为把静音检测交给服务端；
+// 若服务端只等 listen stop 就会一直卡在 listening，用户说话没有任何反应。
+type vadSession struct {
+	pending     [][]byte // 尚未送给 Python VAD 的 Opus 帧
+	voiceFrames int      // 本轮检测到的有声帧数（Python 返回累计）
+	frameCount  int      // 本轮总帧数（用于日志抽样）
+	lastProb    float64  // 最近一帧的语音概率（Silero speech_prob）
+	triggered   bool     // 本轮已判停，避免重复触发
+	enabled     bool     // 仅 auto/realtime 模式由服务端判停；manual 等设备发 stop
+}
+
+// SetVAD 注入 Silero VAD 客户端。
+func (p *Pipeline) SetVAD(v *capability.VADHTTPClient) *Pipeline {
+	p.vadClient = v
+	return p
 }
 
 func New(caps *capability.Registry, tools *tool.Registry, codec audio.Codec, sender Sender, memoryTurns int) *Pipeline {
@@ -50,8 +74,10 @@ func New(caps *capability.Registry, tools *tool.Registry, codec audio.Codec, sen
 		sender:      sender,
 		memoryTurns: memoryTurns,
 		state: &pipelineState{
-			buffers: make(map[string][]byte),
-			aborts:  make(map[string]context.CancelFunc),
+			buffers:  make(map[string][]byte),
+			aborts:   make(map[string]context.CancelFunc),
+			vad:      make(map[string]*vadSession),
+			cooldown: make(map[string]time.Time),
 		},
 	}
 }
@@ -71,17 +97,42 @@ func (p *Pipeline) WithSender(sender Sender) *Pipeline {
 	return &clone
 }
 
-func (p *Pipeline) asr() (capability.ASR, error)  { return p.caps.GetASR() }
-func (p *Pipeline) llm() (capability.LLM, error)  { return p.caps.GetLLM() }
-func (p *Pipeline) tts() (capability.TTS, error)  { return p.caps.GetTTS() }
+func (p *Pipeline) asr() (capability.ASR, error) { return p.caps.GetASR() }
+func (p *Pipeline) llm() (capability.LLM, error) { return p.caps.GetLLM() }
+func (p *Pipeline) tts() (capability.TTS, error) { return p.caps.GetTTS() }
 
 // OnListen 处理 listen 帧：start 开始收音频，stop 触发一轮对话。
 func (p *Pipeline) OnListen(ctx context.Context, sess *session.Context, state, mode string) error {
 	switch state {
 	case "start", "detect":
+		// 防回声自触发：TTS 播放/LLM 思考期间，设备扬声器声音会被麦克风拾回，
+		// 端侧可能误判为用户唤醒而发 listen start。若此时进入 listening，
+		// 上行回声又会被 Silero 当成语音，形成“自己说话把自己打断”的循环。
+		if st := sess.GetState(); st == session.StateThinking || st == session.StateSpeaking {
+			log.Printf("[pipeline] 会话 %s 播放/思考期间忽略 listen %s（防回声自触发）", sess.SessionID, state)
+			return nil
+		}
+		// 播放刚结束的冷却期：设备扬声器尾音/混响还会被麦克风拾回，
+		// 端侧固件常在这时补发 listen start。此时状态已回 idle，光靠状态门控
+		// 挡不住，必须按时间再挡一段。
+		p.state.mu.Lock()
+		until := p.state.cooldown[sess.SessionID]
+		p.state.mu.Unlock()
+		if time.Now().Before(until) {
+			log.Printf("[pipeline] 会话 %s TTS 冷却期内忽略 listen %s（剩 %dms，防尾音自触发）",
+				sess.SessionID, state, time.Until(until).Milliseconds())
+			return nil
+		}
 		p.state.mu.Lock()
 		p.state.buffers[sess.SessionID] = nil
+		// manual 模式由设备松键发 stop；auto/realtime 才由服务端 VAD 判停
+		autoVAD := mode == "auto" || mode == "realtime"
+		p.state.vad[sess.SessionID] = &vadSession{enabled: autoVAD}
 		p.state.mu.Unlock()
+		// 新一轮收音：清空 Python 侧 VAD 状态（hidden/context/静音计时）
+		if autoVAD && p.vadClient != nil {
+			p.vadClient.Reset(ctx, sess.SessionID)
+		}
 		sess.SetState(session.StateListening)
 		log.Printf("[pipeline] 会话 %s 开始收音 mode=%s", sess.SessionID, mode)
 	case "stop":
@@ -89,6 +140,9 @@ func (p *Pipeline) OnListen(ctx context.Context, sess *session.Context, state, m
 		p.state.mu.Lock()
 		pcm := p.state.buffers[sess.SessionID]
 		delete(p.state.buffers, sess.SessionID)
+		if v := p.state.vad[sess.SessionID]; v != nil {
+			v.triggered = true
+		}
 		p.state.mu.Unlock()
 		// 同步执行一轮；若中途 abort 则 ctx 被取消
 		return p.Run(ctx, sess, pcm)
@@ -99,14 +153,102 @@ func (p *Pipeline) OnListen(ctx context.Context, sess *session.Context, state, m
 }
 
 // AppendAudio 追加上行音频帧（Opus）。由 WS 层在收到二进制帧时调用。
+//
+// 每帧前面加 2 字节大端长度前缀，保留帧边界。Opus 是变长帧，把帧直接拼起来
+// 会让下游无法拆分（sherpa-http 的 Opus 解码必须逐帧进行）。长度前缀在小端序
+// 机器上也保持大端写入，Python 侧按同样的 2 字节大端解析。
 func (p *Pipeline) AppendAudio(sess *session.Context, opus []byte) {
 	p.state.mu.Lock()
 	defer p.state.mu.Unlock()
 	if _, ok := p.state.buffers[sess.SessionID]; !ok {
 		p.state.buffers[sess.SessionID] = nil
 	}
-	p.state.buffers[sess.SessionID] = append(p.state.buffers[sess.SessionID], opus...)
+	buf := p.state.buffers[sess.SessionID]
+	n := len(opus)
+	if n > 0xFFFF {
+		n = 0xFFFF // 单帧上限 64KB，实际 Opus 60ms 帧约几十~几百字节
+		opus = opus[:n]
+	}
+	buf = append(buf, byte(n>>8), byte(n))
+	buf = append(buf, opus...)
+	p.state.buffers[sess.SessionID] = buf
+
+	// auto 模式：把帧暂存，由 CheckVAD 定时批量送 Python Silero VAD 检测。
+	// 不用帧大小判断——真机固定码率下静音帧也有 ~147 字节，完全不可靠。
+	if v := p.state.vad[sess.SessionID]; v != nil && !v.triggered {
+		v.frameCount++
+		frame := append([]byte(nil), opus...)
+		frame = frame[:min(len(frame), 0xFFFF)]
+		v.pending = append(v.pending, frame)
+	}
 }
+
+// CheckVAD 供 WS 层在 auto 模式轮询：把暂存的帧批量送 Python Silero VAD，
+// 检测到"说过话且已静音足够久"时返回 true，由调用方触发一轮 listen stop。
+//
+// 节流：VAD 推理是 ONNX + Opus 解码，不必每帧都调；攒够 vadBatchFrames 帧
+// （约 0.3 秒）送一次，判停延迟增加不到一帧，但 CPU 占用大幅下降。
+// silenceFrames 参数保留兼容（Silero 用配置里的静音时长判停，不按帧数）。
+func (p *Pipeline) CheckVAD(sess *session.Context, silenceFrames int) bool {
+	if p.vadClient == nil {
+		return false
+	}
+	p.state.mu.Lock()
+	v := p.state.vad[sess.SessionID]
+	if v == nil || !v.enabled || v.triggered || len(v.pending) < vadBatchFrames {
+		p.state.mu.Unlock()
+		return false
+	}
+	frames := v.pending
+	v.pending = nil
+	p.state.mu.Unlock()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	result, err := p.vadClient.Check(ctx, sess.SessionID, frames, false)
+	if err != nil {
+		log.Printf("[vad] session=%s 检测失败: %v", sess.SessionID, err)
+		return false
+	}
+
+	p.state.mu.Lock()
+	defer p.state.mu.Unlock()
+	v = p.state.vad[sess.SessionID]
+	if v == nil || v.triggered {
+		return false
+	}
+	if result.HaveVoice {
+		v.voiceFrames++ // 标记本轮检出过语音（每批至少记一次）
+	}
+	v.lastProb = result.Prob
+	if result.Stop {
+		v.triggered = true
+		// 回声门控：设备 aec:false，播放尾音/底噪也会让 Silero 短暂越阈后判停。
+		// 真人说话概率峰值高（实测≈0.9+）、有声帧多；回声两者都极低。
+		// 判停帧本身是静音（Prob 常为 0.000），必须用本轮峰值判断。
+		if result.PeakProb < minVoicePeakProb || result.VoiceFrames < minVoiceFrames {
+			log.Printf("[vad] session=%s 忽略疑似回声判停：peak=%.3f voiceFrames=%d frames=%d",
+				sess.SessionID, result.PeakProb, result.VoiceFrames, v.frameCount)
+			return false
+		}
+		log.Printf("[vad] session=%s Silero 判停：prob=%.3f peak=%.3f voiceFrames=%d frames=%d voiceBatches=%d",
+			sess.SessionID, result.Prob, result.PeakProb, result.VoiceFrames, v.frameCount, v.voiceFrames)
+		return true
+	}
+	return false
+}
+
+// vadBatchFrames 批量送 VAD 的帧数阈值（每帧 60ms，4 帧约 240ms）。
+const vadBatchFrames = 4
+
+// minVoicePeakProb / minVoiceFrames：判定“这轮确实有人说话”的最低门槛。
+// 真机回声（aec:false）在实测里 peak≈0.001、有声帧≈0，会被这里挡掉；
+// 真人说话 peak≈0.9+、有声帧几十，不受影响。
+const (
+	minVoicePeakProb = 0.6
+	minVoiceFrames   = 5 // 5 帧 × 32ms ≈ 160ms 以上的连续语音
+	ttsCooldown      = 900 * time.Millisecond
+)
 
 // OnAbort 打断：取消当前会话正在跑的对话 goroutine，停止 TTS。
 func (p *Pipeline) OnAbort(sess *session.Context, reason string) {
@@ -191,8 +333,10 @@ func (p *Pipeline) Run(parent context.Context, sess *session.Context, audioIn []
 	if err != nil {
 		return fmt.Errorf("语音识别: %w", err)
 	}
-	if text == "" {
-		log.Printf("[pipeline] 会话 %s 识别为空，跳过", sess.SessionID)
+	// 回声/底噪的 ASR 结果常是「。」「，」这类纯标点。即使漏过 VAD 门控，
+	// 也不能让它触发 LLM→TTS，否则设备就“自己跟自己说话”。
+	if text == "" || !hasSpeakable(text) {
+		log.Printf("[pipeline] 会话 %s 识别为空/纯标点(%q)，跳过", sess.SessionID, text)
 		return nil
 	}
 	log.Printf("[pipeline] 会话 %s STT: %s", sess.SessionID, text)
@@ -215,20 +359,108 @@ func (p *Pipeline) Run(parent context.Context, sess *session.Context, audioIn []
 		return fmt.Errorf("LLM 调用: %w", err)
 	}
 
-	// 4. TTS 状态机：第一次文本时发 start，流结束发 stop
+	// 4. TTS 流水线：LLM 边出字边分句 → 后台串行合成 → 音频队列按序下发。
+	//
+	// 两个失败过的极端都要避开：
+	//   - 每字合成：edge-tts 每次 1.3~1.5s 网络往返（重建 WebSocket + ffmpeg
+	//     编码），一个字一次就是“一字一顿”。
+	//   - 整段合成：要等 LLM 全部生成完 + 一次合成，长回复（讲个故事）首字
+	//     延迟十几秒，设备端等待超时会直接断开（日志 01:17:42 实测）。
+	// 正解是把「合成」和「播放」流水线化：句子 N 正在设备上播放时，句子 N+1
+	// 已在后台合成。中文一句约 3~5 秒音频，合成 1.5 秒跟得上，间隙被隐藏。
 	sess.SetState(session.StateSpeaking)
 	ttsStarted := false
 	defer func() {
 		if ttsStarted {
 			_ = p.sender.SendText(newTTSFrame(sess.SessionID, "stop", ""))
+			// 冷却起点放在 stop 帧发出之后：设备收到 stop 才会停播放，
+			// 此时到状态回 idle 之间还可能有尾音被拾回。
+			p.state.mu.Lock()
+			p.state.cooldown[sess.SessionID] = time.Now().Add(ttsCooldown)
+			p.state.mu.Unlock()
+			log.Printf("[pipeline] 会话 %s TTS 结束，%dms 内忽略 listen（防尾音自触发）",
+				sess.SessionID, ttsCooldown.Milliseconds())
 		}
 	}()
 
+	synthCh := make(chan string, 16)  // 待合成句子（有序）
+	audioCh := make(chan []byte, 512) // 合成好的 Opus 帧（有序）
+
+	// TTS worker：串行合成，保证句子顺序（并发调 edge-tts 易触发令牌冲突）。
+	var synthWG sync.WaitGroup
+	synthWG.Add(1)
+	go func() {
+		defer synthWG.Done()
+		defer close(audioCh)
+		for text := range synthCh {
+			if ctx.Err() != nil {
+				return
+			}
+			audioStream, err := tts.Synthesize(ctx, text)
+			if err != nil {
+				log.Printf("[pipeline] TTS 失败: %v", err)
+				continue
+			}
+			for opus := range audioStream {
+				select {
+				case audioCh <- opus:
+				case <-ctx.Done():
+					return
+				}
+			}
+		}
+	}()
+
+	// 下发 worker：按 60ms/帧的实时节奏发，与合成并行。
+	//
+	// 必须控速：设备端（ESP32）播放缓冲有限，全速灌几百帧会丢帧/尾部被
+	// tts stop 截断——这就是“一句话说不完整”的直接原因。按实时节奏发，
+	// 缓冲始终浅，发完最后一帧设备也刚好播完，stop 不会截尾。
+	var sendWG sync.WaitGroup
+	sendWG.Add(1)
+	go func() {
+		defer sendWG.Done()
+		for opus := range audioCh {
+			if ctx.Err() != nil {
+				continue // 已打断：排空队列即可，避免阻塞 synth worker
+			}
+			_ = p.sender.SendAudio(opus)
+			select {
+			case <-time.After(ttsFrameInterval):
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+
+	var pending strings.Builder
+	enqueue := func(text string) {
+		text = strings.TrimSpace(text)
+		if text == "" || !hasSpeakable(text) {
+			return
+		}
+		if !ttsStarted {
+			_ = p.sender.SendText(newTTSFrame(sess.SessionID, "start", ""))
+			ttsStarted = true
+		}
+		// sentence_start：把当前整句显示到屏幕（先于音频，字幕不落后）
+		_ = p.sender.SendText(newTTSFrame(sess.SessionID, "sentence_start", text))
+		select {
+		case synthCh <- text:
+		case <-ctx.Done():
+		}
+	}
+	flush := func() {
+		enqueue(pending.String())
+		pending.Reset()
+	}
+
 	for chunk := range stream {
 		if ctx.Err() != nil {
-			return ctx.Err()
+			break
 		}
 		if chunk.ToolCall != nil {
+			flush() // 工具调用前先把已攒的文本说完，避免和工具结果串句
 			// S3：工具调用 → 注册中心分发 → 结果作为 tool message
 			argsJSON, _ := json.Marshal(chunk.ToolCall.Arguments)
 			callRec := history.ToolCallRecord{Name: chunk.ToolCall.Name, Args: string(argsJSON)}
@@ -250,32 +482,85 @@ func (p *Pipeline) Run(parent context.Context, sess *session.Context, audioIn []
 		}
 		if chunk.Text != "" {
 			assistantText += chunk.Text
-			if !ttsStarted {
-				_ = p.sender.SendText(newTTSFrame(sess.SessionID, "start", ""))
-				ttsStarted = true
-			}
-			// sentence_start：把当前句子显示到屏幕
-			_ = p.sender.SendText(newTTSFrame(sess.SessionID, "sentence_start", chunk.Text))
-			audioStream, err := tts.Synthesize(ctx, chunk.Text)
-			if err != nil {
-				log.Printf("[pipeline] TTS 失败: %v", err)
+			pending.WriteString(chunk.Text)
+
+			// 分句入队：强终止符取「第一个」切出首句（LLM 一次性给整段时，
+			// 若取最后一个会把几个句子并成一大段，首字延迟又变长）；长句再在
+			// 逗号处兜底断开。
+			buf := pending.String()
+			if head, rest, ok := splitAfterFirst(buf, "。！？!?；;\n…"); ok {
+				pending.Reset()
+				pending.WriteString(rest)
+				enqueue(head)
 				continue
 			}
-			for opus := range audioStream {
-				if ctx.Err() != nil {
-					return ctx.Err()
+			if utf8.RuneCountInString(buf) >= ttsFlushRunes {
+				if head, rest, ok := splitAfterLast(buf, "，,、：:"); ok {
+					pending.Reset()
+					pending.WriteString(rest)
+					enqueue(head)
+				} else {
+					flush()
 				}
-				// 下行 opus 由 TTS 服务直接产出；codec=http 时可在此转码
-				_ = p.sender.SendAudio(opus)
 			}
 		}
 	}
+	flush()        // 尾句入队
+	close(synthCh) // 通知 worker 收工
+	synthWG.Wait() // 等所有句子合成完
+	sendWG.Wait()  // 等所有音频帧发完
 	if assistantText != "" {
 		sess.AddMessage("assistant", assistantText)
 	}
 	sess.TrimHistory(p.memoryTurns)
 	sess.SetState(session.StateIdle)
 	return nil
+}
+
+// ttsFlushRunes 长句兜底阈值：攒够这么多字即使没有句末标点也先合成一段。
+// 太小会回到“一字一顿”，太大则首字响应变慢；18 字约等于一口气说半句。
+const ttsFlushRunes = 18
+
+// ttsFrameInterval 每帧 Opus 时长（设备 OTA 声明 frame_duration=60ms）。
+// 下发节拍必须与之一致，否则设备端缓冲溢出或播放被截断。
+const ttsFrameInterval = 60 * time.Millisecond
+
+// hasSpeakable 判断是否含可发音字符（中文/英文/数字）。
+// LLM 流式常把「，」「。」单独切成一个 chunk，纯标点喂给 edge-tts 会报错。
+func hasSpeakable(s string) bool {
+	for _, r := range s {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			return true
+		}
+	}
+	return false
+}
+
+// splitAfterFirst 在 set 中第一个匹配字符之后切开：返回含该标点的前半段和剩余部分。
+// 用于句末标点：尽快切出首句开播，剩余继续攒（LLM 常一次给整段）。
+func splitAfterFirst(s, set string) (head, rest string, ok bool) {
+	for i, r := range s {
+		if strings.ContainsRune(set, r) {
+			width := utf8.RuneLen(r)
+			return s[:i+width], s[i+width:], true
+		}
+	}
+	return "", s, false
+}
+
+// splitAfterLast 在 set 中最后一个字符之后切开：返回含该标点的前半段和剩余部分。
+func splitAfterLast(s, set string) (head, rest string, ok bool) {
+	cut, width := -1, 0
+	for i, r := range s {
+		if strings.ContainsRune(set, r) {
+			cut = i
+			width = utf8.RuneLen(r)
+		}
+	}
+	if cut < 0 {
+		return "", s, false
+	}
+	return s[:cut+width], s[cut+width:], true
 }
 
 // buildMessages 组装 system prompt + 历史 + 当前问题。

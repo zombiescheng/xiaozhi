@@ -130,3 +130,32 @@ func TestPipelineAbortCancelsRun(t *testing.T) {
 		t.Fatalf("abort 后应回到 idle, got %v", sess.GetState())
 	}
 }
+
+func TestPipelineIgnoresListenWhileSpeaking(t *testing.T) {
+	p, _ := newTestPipeline(t, "")
+	sess := session.NewContext("dev", "s3")
+
+	// 播放期间设备回声可能触发端侧 listen start，服务端必须拒绝进入收音
+	sess.SetState(session.StateSpeaking)
+	if err := p.OnListen(context.Background(), sess, "start", "auto"); err != nil {
+		t.Fatal(err)
+	}
+	if sess.GetState() != session.StateSpeaking {
+		t.Fatalf("播放期间 listen start 不应改变状态, got %v", sess.GetState())
+	}
+	p.state.mu.Lock()
+	_, hasVAD := p.state.vad[sess.SessionID]
+	p.state.mu.Unlock()
+	if hasVAD {
+		t.Fatal("播放期间不应创建 VAD 会话（否则回声会被当成用户语音）")
+	}
+
+	// 思考期间同理
+	sess.SetState(session.StateThinking)
+	if err := p.OnListen(context.Background(), sess, "detect", "auto"); err != nil {
+		t.Fatal(err)
+	}
+	if sess.GetState() != session.StateThinking {
+		t.Fatalf("思考期间 listen detect 不应改变状态, got %v", sess.GetState())
+	}
+}

@@ -3,10 +3,12 @@ package capability
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"time"
 )
 
@@ -18,7 +20,10 @@ import (
 // 符合"能力外置"且以后换 TTS 引擎不动内核。
 //
 // 协议：POST {url}，body {"text": "...", "voice": "..."}
-// 响应：application/octet-stream，body 为拼接的 Opus 帧（按 frame_duration 分包由服务端切片）
+// 响应（新）：application/json {"ok":true, "frames":["base64-opus-frame", ...]}
+//   frames 是逐帧独立的 Opus 数据——Opus 是变长帧，不能拼成一块下发，
+//   否则设备端无法逐帧解码。本地 tts_http_server.py 即此协议。
+// 响应（旧，兼容）：application/octet-stream 拼接字节流，按 4096 块切片下发。
 type HTTPTTS struct {
 	url   string
 	voice string
@@ -54,23 +59,59 @@ func (t *HTTPTTS) Synthesize(ctx context.Context, text string) (<-chan []byte, e
 		resp.Body.Close()
 		return nil, fmt.Errorf("TTS 返回 %d: %s", resp.StatusCode, string(raw))
 	}
-	out := make(chan []byte, 8)
-	go func() {
-		defer resp.Body.Close()
-		defer close(out)
-		buf := make([]byte, 4096)
-		for {
-			n, err := resp.Body.Read(buf)
-			if n > 0 {
-				chunk := make([]byte, n)
-				copy(chunk, buf[:n])
+	// 先读完整响应，判断是新 JSON 帧数组协议还是旧的字节流协议。
+	raw, err := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if err != nil {
+		return nil, fmt.Errorf("读取 TTS 响应: %w", err)
+	}
+
+	contentType := resp.Header.Get("Content-Type")
+	out := make(chan []byte, 32)
+	if strings.Contains(contentType, "json") {
+		var result struct {
+			OK     bool     `json:"ok"`
+			Frames []string `json:"frames"`
+			Error  string   `json:"error"`
+		}
+		if err := json.Unmarshal(raw, &result); err != nil {
+			return nil, fmt.Errorf("解析 TTS 响应: %w", err)
+		}
+		if !result.OK {
+			return nil, fmt.Errorf("TTS 服务报错: %s", result.Error)
+		}
+		frames := make([][]byte, 0, len(result.Frames))
+		for _, b64 := range result.Frames {
+			frame, err := base64.StdEncoding.DecodeString(b64)
+			if err != nil {
+				return nil, fmt.Errorf("解码 Opus 帧: %w", err)
+			}
+			frames = append(frames, frame)
+		}
+		go func() {
+			defer close(out)
+			for _, frame := range frames {
 				select {
-				case out <- chunk:
+				case out <- frame:
 				case <-ctx.Done():
 					return
 				}
 			}
-			if err != nil {
+		}()
+		return out, nil
+	}
+
+	// 旧协议兼容：把字节流按 4096 块切片下发（无法保证帧边界）。
+	go func() {
+		defer close(out)
+		for i := 0; i < len(raw); i += 4096 {
+			end := i + 4096
+			if end > len(raw) {
+				end = len(raw)
+			}
+			select {
+			case out <- raw[i:end]:
+			case <-ctx.Done():
 				return
 			}
 		}

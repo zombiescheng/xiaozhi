@@ -9,6 +9,7 @@ import HistoryView from './views/HistoryView.vue'
 import MusicView from './views/MusicView.vue'
 import ConfigView from './views/ConfigView.vue'
 import DiagView from './views/DiagView.vue'
+import LogsView from './views/LogsView.vue'
 
 const nav = [
   { key: 'overview', label: '总览', icon: '◫', comp: OverviewView },
@@ -19,6 +20,7 @@ const nav = [
   { key: 'music', label: '音源与音乐', icon: '♫', comp: MusicView },
   { key: 'config', label: '系统配置', icon: '⚙', comp: ConfigView },
   { key: 'diag', label: '链路诊断', icon: '◎', comp: DiagView },
+  { key: 'logs', label: '运行日志', icon: '▤', comp: LogsView },
 ]
 
 const current = ref('overview')

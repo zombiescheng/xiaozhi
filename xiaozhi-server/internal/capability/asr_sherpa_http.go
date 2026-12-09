@@ -43,6 +43,27 @@ func (a *SherpaHTTPASR) Init(ctx context.Context, cfg Config) error {
 	return nil
 }
 
+// splitOpusFrames 解析 pipeline 写入的 2 字节大端长度前缀，拆出独立 Opus 帧。
+// 若数据不带合法前缀（比如旧格式或单帧直传），整体作为一帧返回，保持兼容。
+func splitOpusFrames(data []byte) [][]byte {
+	var frames [][]byte
+	for len(data) >= 2 {
+		n := int(data[0])<<8 | int(data[1])
+		if n == 0 || len(data)-2 < n {
+			break // 前缀不合法：剩下整体按单帧处理
+		}
+		frames = append(frames, data[2:2+n])
+		data = data[2+n:]
+	}
+	if len(data) > 0 { // 残留字节（无前缀）作为单独一帧
+		frames = append(frames, data)
+	}
+	if len(frames) == 0 {
+		frames = [][]byte{{}}
+	}
+	return frames
+}
+
 func (a *SherpaHTTPASR) Transcribe(ctx context.Context, pcm []byte, sampleRate int) (string, error) {
 	if a.client == nil {
 		return "", fmt.Errorf("SherpaHTTPASR 未初始化")
@@ -50,8 +71,16 @@ func (a *SherpaHTTPASR) Transcribe(ctx context.Context, pcm []byte, sampleRate i
 	if sampleRate <= 0 {
 		sampleRate = a.sampleRate
 	}
+	// pcm 形参实际承载带长度前缀的 Opus 帧流（codec=noop 透传）。
+	// 逐帧 base64，让 Python 侧能逐帧解码——Opus 变长帧不能整块送入解码器。
+	frames := splitOpusFrames(pcm)
+	encoded := make([]string, 0, len(frames))
+	for _, f := range frames {
+		encoded = append(encoded, base64Encode(f))
+	}
 	payload := map[string]any{
-		"opus_base64": base64Encode(pcm), // 变量名沿用 pcm 形参，实际承载 Opus 字节
+		"opus_frames": encoded,
+		"opus_base64": encoded[0], // 兼容旧版 Python 服务（单帧）
 		"sample_rate": sampleRate,
 		"language":    a.language,
 	}

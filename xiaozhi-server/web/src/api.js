@@ -31,6 +31,8 @@ export const api = {
   musicStatus: () => get('/api/admin/music/status'),
   musicSearch: (keyword) => get('/api/admin/music/search?keyword=' + encodeURIComponent(keyword)),
   musicStreams: () => get('/api/admin/music/streams'),
+  logs: (limit) => get('/api/admin/logs?limit=' + (limit || 200)),
+  logsClear: () => post('/api/admin/logs/clear', {}),
 }
 
 export function fmtDur(s) {

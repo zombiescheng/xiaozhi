@@ -1,5 +1,5 @@
 <script setup>
-import { ref, onMounted } from 'vue'
+import { ref, onMounted, onUnmounted } from 'vue'
 import { api } from '../api'
 
 const records = ref([])
@@ -76,7 +76,15 @@ function fmtLatency(ms) {
   return ms >= 1000 ? (ms / 1000).toFixed(2) + 's' : ms + 'ms'
 }
 
-onMounted(load)
+let timer = null
+onMounted(() => {
+  load()
+  // 真机对话完成后记录是实时写入的；页面停留时自动刷新，避免看不到最新一轮
+  timer = setInterval(load, 5000)
+})
+onUnmounted(() => {
+  if (timer) clearInterval(timer)
+})
 </script>
 
 <template>
@@ -114,6 +122,8 @@ onMounted(load)
           <option v-for="d in (stats.devices || [])" :key="d" :value="d">{{ d }}</option>
         </select>
         <button class="btn" @click="search">搜索</button>
+        <button class="btn ghost" @click="load">刷新</button>
+        <span class="auto-tip">每 5 秒自动刷新</span>
         <button class="btn ghost" @click="clearConfirm = !clearConfirm">清空</button>
       </div>
 
@@ -176,6 +186,7 @@ onMounted(load)
 .btn.danger { background: var(--err); }
 .confirm { background: #fef2f2; border: 1px solid #fecaca; border-radius: 8px; padding: 12px 14px; margin-bottom: 14px; font-size: 13px; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .hint { font-size: 12px; color: var(--brand); margin-bottom: 12px; }
+.auto-tip { font-size: 11.5px; color: var(--muted); align-self: center; }
 .record { border: 1px solid var(--line); border-radius: 10px; padding: 13px 15px; margin-bottom: 12px; background: #fcfdff; }
 .rec-head { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; flex-wrap: wrap; }
 .rec-time { font-family: "SF Mono", Consolas, monospace; font-size: 12px; color: var(--muted); }
