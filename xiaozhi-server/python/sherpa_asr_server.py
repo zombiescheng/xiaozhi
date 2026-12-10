@@ -31,11 +31,20 @@ M2 本地语音识别服务（独立进程，供 Go 内核通过 HTTP 调用）�
 """
 
 import base64
+import faulthandler
 import json
 import math
 import os
+import socket
 import sys
+import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+# ThreadingHTTPServer 会并发处理请求，但 PyAV 解码与 onnxruntime/sherpa 推理
+# 都不是线程安全的：并发进入会偶发 0xC0000374（堆损坏）直接杀掉进程，
+# 表现为服务无故消失、日志里只剩 "actively refused it"。
+# 因此所有 native 调用串行化。单设备场景下这点串行开销远小于崩溃代价。
+NATIVE_LOCK = threading.Lock()
 
 ENGINE = os.getenv("ASR_ENGINE", "mock").lower()
 MODEL_DIR = os.getenv("ASR_MODEL_DIR", "./models/sensevoice")
@@ -271,24 +280,28 @@ class Handler(BaseHTTPRequestHandler):
             sample_rate = int(data.get("sample_rate", 16000))
             opus_frames = data.get("opus_frames")
 
-            # /vad：服务端端点检测（Silero VAD），按 session 维护跨帧状态
-            if self.path == "/vad":
-                session_id = data.get("session", "default")
-                reset = bool(data.get("reset", False))
-                result = vad_process(session_id, opus_frames, sample_rate, reset)
-                self._send_json(result)
-                return
+            # 全部 native 调用（PyAV 解码 / Silero ONNX / sherpa 推理）串行执行
+            with NATIVE_LOCK:
+                if self.path == "/vad":
+                    # /vad：服务端端点检测（Silero VAD），按 session 维护跨帧状态
+                    session_id = data.get("session", "default")
+                    reset = bool(data.get("reset", False))
+                    result = vad_process(session_id, opus_frames, sample_rate, reset)
+                else:
+                    if opus_frames:
+                        # 新协议：逐帧解码（Opus 变长帧必须逐帧送解码器）
+                        pcm = decode_opus_frames(opus_frames, sample_rate)
+                    else:
+                        # 兼容旧协议：单帧整块解码
+                        opus_b64 = data.get("opus_base64", "")
+                        opus_bytes = base64.b64decode(opus_b64) if opus_b64 else b""
+                        pcm = decode_opus(opus_bytes, sample_rate)
+                    text = recognize(pcm, sample_rate)
 
-            if opus_frames:
-                # 新协议：逐帧解码（Opus 变长帧必须逐帧送解码器）
-                pcm = decode_opus_frames(opus_frames, sample_rate)
+            if self.path == "/vad":
+                self._send_json(result)
             else:
-                # 兼容旧协议：单帧整块解码
-                opus_b64 = data.get("opus_base64", "")
-                opus_bytes = base64.b64decode(opus_b64) if opus_b64 else b""
-                pcm = decode_opus(opus_bytes, sample_rate)
-            text = recognize(pcm, sample_rate)
-            self._send_json({"ok": True, "text": text})
+                self._send_json({"ok": True, "text": text})
         except Exception as e:
             self._send_json({"ok": False, "error": str(e)}, 500)
 
@@ -296,15 +309,76 @@ class Handler(BaseHTTPRequestHandler):
         sys.stderr.write("[asr] " + (fmt % args) + "\n")
 
 
+def _setup_crash_log():
+    """stdout/stderr 同时写入 logs/asr.log，并开启 faulthandler。
+
+    进程被 native 异常（如 0xC0000374 堆损坏）直接杀掉时，窗口一关就什么都不剩，
+    只能从 Go 侧看到 "actively refused it"。faulthandler 会把崩溃码与各线程
+    调用栈写进日志文件，是这类"服务无故消失"唯一可靠的现场证据。
+    """
+    log_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "logs")
+    try:
+        os.makedirs(log_dir, exist_ok=True)
+        crash_file = open(os.path.join(log_dir, "asr.log"), "a", encoding="utf-8", buffering=1)
+    except OSError:
+        return
+
+    class _Tee:
+        def __init__(self, stream, fh):
+            self._stream, self._fh = stream, fh
+
+        def write(self, s):
+            self._stream.write(s)
+            try:
+                self._fh.write(s)
+            except Exception:
+                pass
+            return len(s)
+
+        def flush(self):
+            self._stream.flush()
+            try:
+                self._fh.flush()
+            except Exception:
+                pass
+
+    sys.stdout = _Tee(sys.stdout, crash_file)
+    sys.stderr = _Tee(sys.stderr, crash_file)
+    faulthandler.enable(file=crash_file, all_threads=True)
+
+
+def _port_taken(host: str, port: int, timeout: float = 1.0) -> bool:
+    """端口上是否已有服务在监听。
+
+    ThreadingHTTPServer 默认 allow_reuse_address=True，Windows 上这会让两个进程
+    「都绑定成功」同一个端口：请求随机落到不同进程，VAD 状态机各算各的，
+    表现为判停偶发失灵、STT 结果错乱。同一端口只允许一个实例。
+    """
+    probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    probe.settimeout(timeout)
+    try:
+        probe.connect((host if host not in ("0.0.0.0", "::") else "127.0.0.1", port))
+        return True
+    except OSError:
+        return False
+    finally:
+        probe.close()
+
+
 def main():
+    _setup_crash_log()
     print(f"[asr] 引擎={ENGINE} 模型={MODEL_DIR} 监听={LISTEN}:{PORT}", flush=True)
+    if _port_taken(LISTEN, PORT):
+        print(f"[asr] 端口 {PORT} 已有服务在监听，本进程退出（避免双实例抢同一端口）", flush=True)
+        # 退出码 2 = 可诊断的配置问题（守护进程据此停止，不做无意义重启）
+        sys.exit(2)
     if ENGINE == "sherpa":
         try:
             get_recognizer()
             print("[asr] sherpa-onnx 模型加载成功", flush=True)
         except Exception as e:
             print(f"[asr] 模型加载失败，请检查 ASR_MODEL_DIR/ASR_TOKENS: {e}", flush=True)
-            sys.exit(1)
+            sys.exit(2)
     # 预加载 VAD 模型（首次推理会有几十毫秒开销，提前加载避免首帧抖动）
     try:
         _vad_mod.get_session()
@@ -313,6 +387,7 @@ def main():
         print(f"[asr] VAD 模型加载失败（auto 模式判停将不可用）: {e}", flush=True)
 
     server = ThreadingHTTPServer((LISTEN, PORT), Handler)
+    server.daemon_threads = True  # 退出时不等挂起的请求线程，避免 Ctrl+C 卡住
     print(f"[asr] 服务就绪 http://{LISTEN}:{PORT}/transcribe", flush=True)
     server.serve_forever()
 

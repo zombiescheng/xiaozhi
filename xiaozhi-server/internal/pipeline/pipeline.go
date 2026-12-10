@@ -46,6 +46,7 @@ type pipelineState struct {
 	aborts   map[string]context.CancelFunc
 	vad      map[string]*vadSession // auto 模式的端点检测状态（按 session 隔离）
 	cooldown map[string]time.Time   // TTS 结束后的短暂冷却：拒绝设备拾回尾音触发的 listen
+	vadErrAt map[string]time.Time   // VAD 服务不可达时的告警时间，用于限流打印
 }
 
 // vadSession 记录一轮 auto 收音的有声/静音统计。
@@ -78,6 +79,7 @@ func New(caps *capability.Registry, tools *tool.Registry, codec audio.Codec, sen
 			aborts:   make(map[string]context.CancelFunc),
 			vad:      make(map[string]*vadSession),
 			cooldown: make(map[string]time.Time),
+			vadErrAt: make(map[string]time.Time),
 		},
 	}
 }
@@ -207,9 +209,28 @@ func (p *Pipeline) CheckVAD(sess *session.Context, silenceFrames int) bool {
 	defer cancel()
 	result, err := p.vadClient.Check(ctx, sess.SessionID, frames, false)
 	if err != nil {
-		log.Printf("[vad] session=%s 检测失败: %v", sess.SessionID, err)
+		// 限流：8001 没起来时每 200ms 就会失败一次，全量打印会把管理台日志刷穿，
+		// 反而看不到真正有用的信息。每 5 秒最多记一条。
+		now := time.Now()
+		p.state.mu.Lock()
+		last, ok := p.state.vadErrAt[sess.SessionID]
+		shouldLog := !ok || now.Sub(last) >= 5*time.Second
+		if shouldLog {
+			p.state.vadErrAt[sess.SessionID] = now
+		}
+		p.state.mu.Unlock()
+		if shouldLog {
+			log.Printf("[vad] session=%s 检测失败（VAD 服务不可达，请确认 8001 已启动）: %v",
+				sess.SessionID, err)
+		}
 		return false
 	}
+	p.state.mu.Lock()
+	if _, ok := p.state.vadErrAt[sess.SessionID]; ok {
+		delete(p.state.vadErrAt, sess.SessionID)
+		log.Printf("[vad] session=%s VAD 服务已恢复", sess.SessionID)
+	}
+	p.state.mu.Unlock()
 
 	p.state.mu.Lock()
 	defer p.state.mu.Unlock()

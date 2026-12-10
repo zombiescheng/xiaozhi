@@ -35,6 +35,10 @@ func main() {
 	log.SetOutput(io.MultiWriter(os.Stderr, logBuf))
 	log.Println("=== 小智自建后台启动 (M1/M2) ===")
 
+	// 先加载 .env（密钥等），再读配置：配置里用 api_key_env 指向环境变量。
+	// 自带解析而非交给批处理，避免 LF/CRLF 与编码问题导致密钥静默丢失。
+	config.LoadDotEnv(".env")
+
 	cfg, err := config.Load(*cfgPath)
 	if err != nil {
 		log.Fatalf("加载配置失败: %v", err)

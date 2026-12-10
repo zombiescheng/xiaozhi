@@ -1,23 +1,91 @@
 @echo off
 cd /d "%~dp0"
+chcp 936 >nul
 if not exist logs mkdir logs
 
-rem ä»Ž .env åŠ è½½æœ¬åœ°å¯†é’¥ç­‰çŽ¯å¢ƒå˜é‡ï¼ˆ.env å·² gitignoreï¼Œä¸å…¥åº“ï¼‰
-if exist .env (
-  for /f "usebackq eol=# tokens=1,* delims==" %%a in (".env") do set "%%a=%%b"
+echo ============================================
+echo   Ð¡ÖÇ×Ô½¨ºóÌ¨  Ò»¼üÆô¶¯
+echo   ASR 8001  /  TTS 8002  /  Go ·þÎñ 8000
+echo ============================================
+echo.
+
+rem ÕâÀï¿ÌÒâ²»ÓÃ goto / call :label£ºcmd ÔÚº¬ÖÐÎÄµÄÅú´¦ÀíÀï»ØÌøÊ±°´×Ö·û¶ø·Ç
+rem ×Ö½ÚÖØ¶¨Î»¶ÁÖ¸Õë£¬»á´Ó°ëÐÐ¿ªÊ¼¶Á¡¢°ÑÖÐÎÄÆ¬¶Îµ±ÃüÁîÖ´ÐÐ£¬È»ºóÕû¸ö½Å±¾ÍË³ö¡£
+set "BUSY="
+
+where python >nul 2>nul
+if errorlevel 1 (
+  echo [´íÎó] Î´ÕÒµ½ python£¬ÇëÈ·ÈÏ Python ÒÑ°²×°ÇÒÔÚ PATH ÖÐ¡£
+  set "BUSY=1"
+)
+if not exist bin\server.exe (
+  echo [´íÎó] È±ÉÙ bin\server.exe£¬ÇëÏÈ±àÒë£º
+  echo        go build -o bin/server.exe ./cmd/server
+  set "BUSY=1"
+)
+if defined BUSY (
+  echo.
+  pause
+  exit /b 1
 )
 
-echo Starting ASR service (port 8001)...
-start "xiaozhi-asr-8001" cmd /c "set ASR_ENGINE=sherpa& set ASR_MODEL_DIR=./models/sensevoice& set ASR_TOKENS=./models/sensevoice/tokens.txt& set ASR_LISTEN=127.0.0.1& set ASR_PORT=8001& python python/sherpa_asr_server.py > logs\asr.log 2>&1"
+set "PORT_ASR="
+for /f "tokens=5" %%p in ('netstat -ano ^| findstr /R /C:":8001 .*LISTENING"') do set "PORT_ASR=%%p"
+if defined PORT_ASR (
+  echo [Õ¼ÓÃ] ¶Ë¿Ú 8001 ^(ASR^) ÒÑ±» PID %PORT_ASR% Õ¼ÓÃ
+  set "BUSY=1"
+)
+set "PORT_TTS="
+for /f "tokens=5" %%p in ('netstat -ano ^| findstr /R /C:":8002 .*LISTENING"') do set "PORT_TTS=%%p"
+if defined PORT_TTS (
+  echo [Õ¼ÓÃ] ¶Ë¿Ú 8002 ^(TTS^) ÒÑ±» PID %PORT_TTS% Õ¼ÓÃ
+  set "BUSY=1"
+)
+set "PORT_GO="
+for /f "tokens=5" %%p in ('netstat -ano ^| findstr /R /C:":8000 .*LISTENING"') do set "PORT_GO=%%p"
+if defined PORT_GO (
+  echo [Õ¼ÓÃ] ¶Ë¿Ú 8000 ^(Ö÷·þÎñ^) ÒÑ±» PID %PORT_GO% Õ¼ÓÃ
+  set "BUSY=1"
+)
+if defined BUSY (
+  echo.
+  echo [ÌáÊ¾] ÉÏÃæµÄ¶Ë¿ÚÒÑ±»Õ¼ÓÃ£¬¶à°ëÊÇÉÏ´ÎÆô¶¯µÄ·þÎñ»¹ÔÚÅÜ¡£
+  echo        ¹Ø±Õ¶ÔÓ¦µÄ cmd ´°¿Ú£¬»òË«»÷ stop-services.bat ½áÊøºóÔÙÆô¶¯¡£
+  echo.
+  pause
+  exit /b 1
+)
 
-echo Starting TTS service (port 8002)...
-start "xiaozhi-tts-8002" cmd /c "set TTS_VOICE=zh-CN-XiaoxiaoNeural& set TTS_LISTEN=127.0.0.1& set TTS_PORT=8002& python python/tts_http_server.py > logs\tts.log 2>&1"
-
-echo Starting Go server (port 8000)...
-start "xiaozhi-server-8000" cmd /c "set HTTP_PROXY=& set HTTPS_PROXY=& set http_proxy=& set https_proxy=& set ALL_PROXY=& set all_proxy=& bin\server.exe -config configs\config.test.yaml > logs\server.log 2>&1"
+echo [1/3] Æô¶¯ ASR + VAD£¨8001£©...
+start "Ð¡ÖÇ-ASR-8001" run-asr.bat
+timeout /t 2 /nobreak >nul
+echo [2/3] Æô¶¯ TTS£¨8002£©...
+start "Ð¡ÖÇ-TTS-8002" run-tts.bat
+timeout /t 2 /nobreak >nul
+echo [3/3] Æô¶¯ Go Ö÷·þÎñ£¨8000£©...
+start "Ð¡ÖÇ-Ö÷·þÎñ-8000" run-server.bat
 
 echo.
-echo All three services started.
-echo Logs: logs\server.log  logs\asr.log  logs\tts.log
-echo Close each service window to stop that service.
-timeout /t 3 >nul
+echo µÈ´ý·þÎñ¾ÍÐ÷£¨Ô¼ 12 Ãë£©...
+timeout /t 12 /nobreak >nul
+echo.
+echo ---------- Æô¶¯½á¹û×Ô¼ì ----------
+set "CODE="
+for /f "delims=" %%c in ('curl -s -o nul -m 6 -w "%%{http_code}" http://127.0.0.1:8001/healthz 2^>nul') do set "CODE=%%c"
+if "%CODE%"=="200" (echo   [OK]   ASR + VAD  8001  HTTP 200) else (echo   [FAIL] ASR + VAD  8001  HTTP %CODE%)
+set "CODE="
+for /f "delims=" %%c in ('curl -s -o nul -m 6 -w "%%{http_code}" http://127.0.0.1:8002/healthz 2^>nul') do set "CODE=%%c"
+if "%CODE%"=="200" (echo   [OK]   TTS        8002  HTTP 200) else (echo   [FAIL] TTS        8002  HTTP %CODE%)
+set "CODE="
+for /f "delims=" %%c in ('curl -s -o nul -m 6 -w "%%{http_code}" http://127.0.0.1:8000/api/admin/overview 2^>nul') do set "CODE=%%c"
+if "%CODE%"=="200" (echo   [OK]   Go Ö÷·þÎñ  8000  HTTP 200) else (echo   [FAIL] Go Ö÷·þÎñ  8000  HTTP %CODE%)
+echo.
+echo ÈýÏî¶¼ÊÇ 200 ¾Í±íÊ¾Æô¶¯³É¹¦¡£
+echo   ¹ÜÀíÌ¨:  http://127.0.0.1:8000/
+echo   ÔËÐÐÈÕÖ¾: ¹ÜÀíÌ¨ -^> ÔËÐÐÈÕÖ¾
+echo   Éè±¸ OTA: http://^<±¾»úIP^>:8000/xiaozhi/ota/
+echo.
+echo Èý¸ö·þÎñ¸÷×ÔÕ¼Ò»¸ö´°¿Ú£¬¹Øµô´°¿Ú¼´Í£¸Ã·þÎñ£»Ò²¿ÉÔËÐÐ stop-services.bat¡£
+echo.
+pause
+exit /b 0
