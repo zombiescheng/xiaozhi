@@ -132,10 +132,15 @@ func (s *WSServer) handle(w http.ResponseWriter, r *http.Request) {
 			// 自动补一个 listen stop，触发 ASR→LLM→TTS 一轮。
 			// 用带 sender 的管线视图，回复才能发回本连接。
 			if s.pipe.CheckVAD(sess, vadSilenceFrames) {
+				// 必须异步：OnListen→Run 是一整轮 ASR/LLM/TTS，同步执行会占住读循环，
+				// 期间设备发来的 abort、listen start、连接断开全都读不到。
+				// 点歌要连播几分钟，同步的话用户喊话打断要等歌放完才生效。
 				pipe := s.pipe.WithSender(sender)
-				if err := pipe.OnListen(r.Context(), sess, "stop", "auto-vad"); err != nil {
-					log.Printf("[ws] VAD 判停后处理失败 session=%s: %v", sid, err)
-				}
+				go func(sess *session.Context) {
+					if err := pipe.OnListen(r.Context(), sess, "stop", "auto-vad"); err != nil {
+						log.Printf("[ws] VAD 判停后处理失败 session=%s: %v", sid, err)
+					}
+				}(sess)
 			}
 		}
 	}
