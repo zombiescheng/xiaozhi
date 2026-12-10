@@ -101,6 +101,54 @@ def _mp3_to_opus_frames(mp3_bytes: bytes) -> list[bytes]:
     return [p for p in packets[1:] if len(p) > 3]
 
 
+def _fetch_audio(url: str, max_bytes: int = 24 * 1024 * 1024,
+                 timeout: float = 40.0) -> bytes:
+    """下载音频直链（mp3）。
+
+    必须绕开系统代理：音乐 CDN 是公网直连，走代理常常 502/超时；
+    而本服务其余请求都在局域网。ProxyHandler({}) 显式禁用。
+    """
+    import urllib.request
+
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    req = urllib.request.Request(url, headers={
+        "User-Agent": ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                       "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36"),
+        "Accept": "*/*",
+    })
+    chunks = []
+    total = 0
+    with opener.open(req, timeout=timeout) as r:
+        while True:
+            b = r.read(65536)
+            if not b:
+                break
+            chunks.append(b)
+            total += len(b)
+            if total >= max_bytes:
+                print(f"[tts] 音频超过 {max_bytes} 字节，已截断", flush=True)
+                break
+    return b"".join(chunks)
+
+
+def audio_url_to_opus_frames(url: str, max_ms: int = 240000) -> list[bytes]:
+    """音频直链 → Opus 帧数组，供设备端直接播放。
+
+    这与本项目原有的 TTS 完全同一条下发通道：设备只解 Opus，所以点歌不需要
+    专用固件。实测参照 xinnan-tech/xiaozhi-esp32-server 的 play_music 插件，
+    它也是把本地 mp3 解码成 PCM 再用 libopus 编成 60ms 帧走 TTS 音频队列。
+    """
+    raw = _fetch_audio(url)
+    if not raw:
+        raise RuntimeError("音频下载为空")
+    frames = _mp3_to_opus_frames(raw)
+    limit = max(1, max_ms // FRAME_MS)
+    if len(frames) > limit:
+        print(f"[tts] 音乐 {len(frames)} 帧超过 {max_ms}ms 上限，截断到 {limit} 帧", flush=True)
+        frames = frames[:limit]
+    return frames
+
+
 def is_speakable(text: str) -> bool:
     """是否含可发音字符。
 
@@ -164,12 +212,29 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path = urlparse(self.path).path
-        if path != "/tts":
+        if path not in ("/tts", "/music"):
             self._json(404, {"ok": False, "error": "not found"})
             return
         try:
             n = int(self.headers.get("Content-Length", "0"))
             data = json.loads(self.rfile.read(n).decode("utf-8")) if n else {}
+
+            if path == "/music":
+                url = (data.get("url") or "").strip()
+                if not url:
+                    self._json(400, {"ok": False, "error": "url is required"})
+                    return
+                max_ms = int(data.get("max_ms") or 240000)
+                frames = audio_url_to_opus_frames(url, max_ms=max_ms)
+                self._json(200, {
+                    "ok": True,
+                    "frames": [base64.b64encode(f).decode("ascii") for f in frames],
+                    "sample_rate": SAMPLE_RATE,
+                    "frame_ms": FRAME_MS,
+                    "duration_ms": len(frames) * FRAME_MS,
+                })
+                return
+
             text = (data.get("text") or "").strip()
             if not text:
                 self._json(400, {"ok": False, "error": "text is required"})

@@ -1,29 +1,27 @@
 @echo off
-chcp 65001 >nul
 cd /d "%~dp0"
 echo ============================================
-echo   å°æ™ºéŸ³ä¹å›ºä»¶ç½‘é¡µçƒ§å½•å™¨
+echo   Ğ¡ÖÇÒôÀÖ¹Ì¼şÍøÒ³ÉÕÂ¼Æ÷
 echo ============================================
 echo.
-echo æ­£åœ¨å¯åŠ¨æœ¬åœ°æœåŠ¡å™¨ï¼Œè¯·ç¨å€™...
+echo ÕıÔÚÆô¶¯±¾µØ·şÎñÆ÷£¬ä¯ÀÀÆ÷Ëæºó»á×Ô¶¯´ò¿ª¡£
+echo ÉÕÂ¼±ØĞëÔÚ localhost ÏÂ½øĞĞ£¨Web Serial ÒªÇó£©£¬Ö±½ÓË«»÷ HTML ´ò²»¿ª´®¿Ú¡£
+echo.
+echo ÓÃÍêÇë°´ Ctrl+C ½áÊø£¬»òÖ±½Ó¹Ø±Õ±¾´°¿Ú¡£
 echo.
 
 where python >nul 2>nul
 if %errorlevel%==0 (
     start "" http://localhost:8765/music-firmware-flasher.html
     python -m http.server 8765
-    goto :end
+) else (
+    where py >nul 2>nul
+    if %errorlevel%==0 (
+        start "" http://localhost:8765/music-firmware-flasher.html
+        py -m http.server 8765
+    ) else (
+        echo [´íÎó] Î´ÕÒµ½ Python£¬ÇëÏÈ°²×° Python 3¡£
+        echo Ò²¿ÉÒÔÊÖ¶¯ÔÚ±¾Ä¿Â¼ÔËĞĞ£ºpython -m http.server 8765
+        pause
+    )
 )
-
-where py >nul 2>nul
-if %errorlevel%==0 (
-    start "" http://localhost:8765/music-firmware-flasher.html
-    py -m http.server 8765
-    goto :end
-)
-
-echo [é”™è¯¯] æœªæ‰¾åˆ° Pythonï¼Œè¯·å…ˆå®‰è£… Python 3ã€‚
-echo ä¹Ÿå¯ä»¥æ‰‹åŠ¨åœ¨æœ¬ç›®å½•è¿è¡Œï¼špython -m http.server 8765
-pause
-
-:end

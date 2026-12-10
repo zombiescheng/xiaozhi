@@ -34,6 +34,7 @@ type Pipeline struct {
 	memoryTurns int
 	history     *history.Store            // M3: 对话记录；nil 表示不记录
 	vadClient   *capability.VADHTTPClient // Silero VAD 端点检测（auto 模式服务端判停）
+	musicAudio  capability.MusicAudio     // 音乐直链 → Opus 帧（走 TTS 音频通道，无需专用固件）
 
 	// 每会话的音频缓冲与打断信号。
 	// 用指针以便 WithSender 克隆管线视图时共享同一把锁（避免 copy lock 竞态）。
@@ -49,6 +50,7 @@ type pipelineState struct {
 	lastReply map[string]string      // 上一句回复全文，用于回声相似度过滤
 	replyAt   map[string]time.Time   // 上一句回复结束时间
 	modes     map[string]string      // 最近一次 listen 的 mode，恢复收音时复用
+	music     map[string]bool        // 正在播音乐：此时收到 listen start 视为「打断音乐」而非回声
 	vadErrAt  map[string]time.Time   // VAD 服务不可达时的告警时间，用于限流打印
 }
 
@@ -85,9 +87,16 @@ func New(caps *capability.Registry, tools *tool.Registry, codec audio.Codec, sen
 			lastReply: make(map[string]string),
 			replyAt:   make(map[string]time.Time),
 			modes:     make(map[string]string),
+			music:     make(map[string]bool),
 			vadErrAt:  make(map[string]time.Time),
 		},
 	}
+}
+
+// SetMusicAudio 注入音乐转码能力。nil 表示不支持点歌出声（只下发 play_url）。
+func (p *Pipeline) SetMusicAudio(m capability.MusicAudio) *Pipeline {
+	p.musicAudio = m
+	return p
 }
 
 // SetHistory 注入对话记录存储（M3）。返回自身以便链式调用。
@@ -122,6 +131,21 @@ func (p *Pipeline) OnListen(ctx context.Context, sess *session.Context, state, m
 		// 现象就是「小智只回复第一句，后面再叫它也没反应」——23:39:58 实测日志里
 		// TTS 结束后 28ms 就到了 listen start，被冷却期挡掉后再无任何反应。
 		// 正解是记下来，等本轮播放结束再进入收音。
+		// 音乐播放中收到 listen start：真人必须喊唤醒词才会触发，不是回声。
+		// 一首歌几分钟，若按回声逻辑压到播放结束，用户等于被锁在外面。
+		// 这里直接打断本轮（停音乐），并记 deferred 让 Run 收尾时立刻进入收音。
+		p.state.mu.Lock()
+		playingMusic := p.state.music[sess.SessionID]
+		if playingMusic {
+			p.state.deferred[sess.SessionID] = true
+		}
+		p.state.mu.Unlock()
+		if playingMusic {
+			log.Printf("[pipeline] 会话 %s 音乐播放中收到 listen %s，打断音乐", sess.SessionID, state)
+			p.OnAbort(sess, "user_interrupt_music")
+			return nil
+		}
+
 		if st := sess.GetState(); st == session.StateThinking || st == session.StateSpeaking {
 			p.state.mu.Lock()
 			p.state.deferred[sess.SessionID] = true
@@ -496,14 +520,19 @@ func (p *Pipeline) Run(parent context.Context, sess *session.Context, audioIn []
 	}()
 
 	synthCh := make(chan string, 16)  // 待合成句子（有序）
-	audioCh := make(chan []byte, 512) // 合成好的 Opus 帧（有序）
+	audioCh := make(chan []byte, 512) // 待下发 Opus 帧（有序：TTS 在前，音乐在后）
+
+	// 音乐帧：工具调用一返回就开始后台转码，与第二轮 LLM 播报并行，
+	// 避免「正在为你播放」说完后干等几秒才出音乐。
+	var musicCh chan musicFrames
 
 	// TTS worker：串行合成，保证句子顺序（并发调 edge-tts 易触发令牌冲突）。
 	var synthWG sync.WaitGroup
 	synthWG.Add(1)
 	go func() {
 		defer synthWG.Done()
-		defer close(audioCh)
+		// 注意：这里不再 close(audioCh)。音乐帧要在这个 worker 收工之后
+		// 追加到同一个队列，由 Run 末尾统一关闭。
 		for text := range synthCh {
 			if ctx.Err() != nil {
 				return
@@ -656,9 +685,23 @@ func (p *Pipeline) Run(parent context.Context, sess *session.Context, audioIn []
 				content = res.Content
 				// M3: 工具返回 play_url → 通过 mcp 帧下发，让设备播放拉流地址。
 				if playURL, ok := res.Data["play_url"].(string); ok && playURL != "" {
+					// 仍下发 play_url：带音乐固件的设备可以直接拉流（音质更好、能暂停切歌）
 					_ = p.sender.SendText(newPlayURLFrame(sess.SessionID, playURL, res.Data))
 					log.Printf("[pipeline] 会话 %s 已下发 play_url: %s（%v / %v）",
 						sess.SessionID, playURL, res.Data["song"], res.Data["singer"])
+					// 同时把音频转码成 Opus 帧，等下走 TTS 通道推给普通固件。
+					if p.musicAudio != nil && musicCh == nil {
+						song, _ := res.Data["song"].(string)
+						if song == "" {
+							song = "这首"
+						}
+						musicCh = make(chan musicFrames, 1)
+						go func(u, name string) {
+							t0 := time.Now()
+							frames, err := p.musicAudio.Frames(ctx, u, musicMaxMS)
+							musicCh <- musicFrames{frames: frames, err: err, song: name, cost: time.Since(t0)}
+						}(playURL, song)
+					}
 				}
 			}
 			if content == "" {
@@ -684,9 +727,44 @@ func (p *Pipeline) Run(parent context.Context, sess *session.Context, audioIn []
 		flush()
 	}
 
-	close(synthCh)  // 通知 worker 收工
-	synthWG.Wait()  // 等所有句子合成完
-	sendWG.Wait()   // 等所有音频帧发完
+	close(synthCh) // 通知 worker 收工
+	synthWG.Wait() // 等所有句子合成完（此时播报语已进 audioCh）
+
+	// 音乐接在播报之后：设备端是同一条音频通路，顺序必须严格
+	if musicCh != nil {
+		select {
+		case mf := <-musicCh:
+			if mf.err != nil {
+				log.Printf("[pipeline] 会话 %s 音乐转码失败: %v（设备不会出声）", sess.SessionID, mf.err)
+			} else if len(mf.frames) > 0 {
+				p.state.mu.Lock()
+				p.state.music[sess.SessionID] = true
+				p.state.mu.Unlock()
+				totalMS := len(mf.frames) * int(ttsFrameInterval/time.Millisecond)
+				log.Printf("[pipeline] 会话 %s 开始播放《%s》：%d 帧 / %.1f 秒（转码耗时 %dms）",
+					sess.SessionID, mf.song, len(mf.frames), float64(totalMS)/1000.0, mf.cost.Milliseconds())
+				_ = p.sender.SendText(newTTSFrame(sess.SessionID, "sentence_start", "正在播放《"+mf.song+"》"))
+			PUSH:
+				for i, opus := range mf.frames {
+					select {
+					case audioCh <- opus:
+					case <-ctx.Done():
+						log.Printf("[pipeline] 会话 %s 音乐被中途打断，已播 %d/%d 帧", sess.SessionID, i, len(mf.frames))
+						break PUSH
+					}
+				}
+				p.state.mu.Lock()
+				delete(p.state.music, sess.SessionID)
+				p.state.mu.Unlock()
+			}
+		case <-time.After(musicTranscodeTimeout):
+			log.Printf("[pipeline] 会话 %s 音乐转码超时，跳过播放", sess.SessionID)
+		case <-ctx.Done():
+		}
+	}
+
+	close(audioCh) // 全部音频（播报 + 音乐）入队完毕
+	sendWG.Wait()  // 等所有音频帧按 60ms 节奏发完
 	if assistantText != "" {
 		sess.AddMessage("assistant", assistantText)
 	}
@@ -694,6 +772,21 @@ func (p *Pipeline) Run(parent context.Context, sess *session.Context, audioIn []
 	sess.SetState(session.StateIdle)
 	completed = true
 	return nil
+}
+
+// musicMaxMS 单次点歌最长播放时长。4 分钟足够一首歌，也给设备端缓冲
+// 和用户打断留出余地（音乐固件无上限，这里只限制普通固件这条通道）。
+const musicMaxMS = 240000
+
+// musicTranscodeTimeout 转码等待上限：ffmpeg 转 4 分钟 mp3 实测 3~5 秒。
+const musicTranscodeTimeout = 45 * time.Second
+
+// musicFrames 转码结果。
+type musicFrames struct {
+	frames [][]byte
+	err    error
+	song   string
+	cost   time.Duration
 }
 
 // ttsFlushRunes 长句兜底阈值：攒够这么多字即使没有句末标点也先合成一段。

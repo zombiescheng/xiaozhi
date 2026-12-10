@@ -10,14 +10,17 @@ import (
 
 // DeviceInfo 管理台展示的单条设备在线信息。
 type DeviceInfo struct {
-	SessionID  string    `json:"session_id"`
-	DeviceID   string    `json:"device_id"`
-	ClientID   string    `json:"client_id"`
-	State      string    `json:"state"`       // idle/listening/thinking/speaking
+	SessionID   string    `json:"session_id"`
+	DeviceID    string    `json:"device_id"`
+	ClientID    string    `json:"client_id"`
+	State       string    `json:"state"` // idle/listening/thinking/speaking
 	ConnectedAt time.Time `json:"connected_at"`
 	DurationSec int64     `json:"duration_sec"`
 	FramesUp    int64     `json:"frames_up"`   // 上行音频帧数
 	FramesDown  int64     `json:"frames_down"` // 下行音频帧数
+	// Tools 设备端 MCP server 注册的工具名（tools/list 探测结果）。
+	// 其中 self.music.play_song 存在与否，决定音乐能否不刷固件就播出声。
+	Tools []string `json:"tools,omitempty"`
 }
 
 // DeviceRegistry 在线设备注册表（连接建立注册、断开注销）。
@@ -27,8 +30,8 @@ type DeviceRegistry struct {
 }
 
 type deviceEntry struct {
-	info       DeviceInfo
-	sess       *session.Context
+	info        DeviceInfo
+	sess        *session.Context
 	connectedAt time.Time
 }
 
@@ -64,6 +67,15 @@ func (d *DeviceRegistry) AddFrames(sessionID string, up, down int64) {
 	if e, ok := d.devices[sessionID]; ok {
 		e.info.FramesUp += up
 		e.info.FramesDown += down
+	}
+}
+
+// SetTools 记录设备端 MCP 工具列表（tools/list 探测结果）。
+func (d *DeviceRegistry) SetTools(sessionID string, tools []string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if e, ok := d.devices[sessionID]; ok {
+		e.info.Tools = tools
 	}
 }
 

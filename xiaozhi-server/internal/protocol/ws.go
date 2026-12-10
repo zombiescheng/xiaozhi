@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"log"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -152,21 +153,133 @@ func (s *WSServer) handleText(ctx context.Context, conn *websocket.Conn, sender 
 	switch f.Type {
 	case "hello":
 		log.Printf("[ws] hello session=%s features=%v version=%d", sess.SessionID, f.Features, f.Version)
-		return sender.SendText(HelloAck(sess.SessionID, s.sampleRate))
+		if err := sender.SendText(HelloAck(sess.SessionID, s.sampleRate)); err != nil {
+			return err
+		}
+		// 设备上报 mcp:true 说明它自带 MCP server。主动探测工具列表，才能知道
+		// 设备到底有没有音乐能力（self.music.play_song）——这决定了「放不出声」
+		// 是不是真的需要刷固件，不能靠猜。
+		if f.Features["mcp"] {
+			s.probeMCP(sender, sess)
+		}
+		return nil
 	case "listen":
 		return pipe.OnListen(ctx, sess, f.State, f.Mode)
 	case "abort":
 		pipe.OnAbort(sess, f.Reason)
 		return nil
 	case "mcp":
-		// 设备侧 MCP 响应/调用：M1 只记录，M3 音乐工具会用到
-		log.Printf("[ws] mcp 消息 session=%s payload=%s", sess.SessionID, string(f.Payload))
+		s.handleMCP(sess, f.Payload)
 		return nil
 	case "ping":
 		return sender.SendText(map[string]any{"type": "pong", "session_id": sess.SessionID})
 	default:
 		log.Printf("[ws] 未处理帧类型 session=%s type=%s", sess.SessionID, f.Type)
 		return nil
+	}
+}
+
+// probeMCP 主动探测设备端 MCP 能力：initialize → tools/list。
+//
+// 为什么必须探测：音乐「放不出声」有两种完全不同的原因，修法相反——
+//   - 设备端有 self.music.play_song：服务端只需下发 tools/call，设备自己取流播放，零固件改动；
+//   - 设备端没有该工具（普通固件只解 Opus）：只能刷音乐固件，或由服务端把音频转码成
+//     Opus 帧走 TTS 通道直推。
+//
+// 不探测就只能靠猜，猜错方向会让用户白刷一次固件。
+func (s *WSServer) probeMCP(sender *connSender, sess *session.Context) {
+	go func() {
+		// 给设备 MCP server 一点初始化时间，太早发会石沉大海
+		time.Sleep(400 * time.Millisecond)
+		_ = sender.SendText(map[string]any{
+			"type": "mcp", "session_id": sess.SessionID,
+			"payload": map[string]any{
+				"jsonrpc": "2.0",
+				"id":      1,
+				"method":  "initialize",
+				"params": map[string]any{
+					"protocolVersion": "2024-11-05",
+					"capabilities":    map[string]any{},
+					"clientInfo":      map[string]any{"name": "xiaozhi-go-server", "version": "0.1"},
+				},
+			},
+		})
+		time.Sleep(200 * time.Millisecond)
+		_ = sender.SendText(map[string]any{
+			"type": "mcp", "session_id": sess.SessionID,
+			"payload": map[string]any{
+				"jsonrpc": "2.0",
+				"id":      2,
+				"method":  "tools/list",
+			},
+		})
+		log.Printf("[mcp] 会话 %s 已发起能力探测（initialize + tools/list）", sess.SessionID)
+	}()
+}
+
+// handleMCP 处理设备端 MCP 的响应（initialize 结果、tools/list 结果、tools/call 回调）。
+func (s *WSServer) handleMCP(sess *session.Context, payload json.RawMessage) {
+	if len(payload) == 0 {
+		return
+	}
+	var msg struct {
+		ID     any             `json:"id"`
+		Method string          `json:"method"`
+		Result json.RawMessage `json:"result"`
+		Error  json.RawMessage `json:"error"`
+	}
+	if err := json.Unmarshal(payload, &msg); err != nil {
+		log.Printf("[mcp] 会话 %s 载荷解析失败: %v", sess.SessionID, err)
+		log.Printf("[mcp] 原始载荷: %s", string(payload))
+		return
+	}
+	if len(msg.Error) > 0 {
+		log.Printf("[mcp] 会话 %s id=%v 返回错误: %s", sess.SessionID, msg.ID, string(msg.Error))
+		return
+	}
+	if len(msg.Result) == 0 {
+		// 设备主动发起的请求（如 tools/call 到服务端），暂不处理只看日志
+		log.Printf("[mcp] 会话 %s 收到请求 method=%s", sess.SessionID, msg.Method)
+		return
+	}
+
+	var res struct {
+		ProtocolVersion string `json:"protocolVersion"`
+		ServerInfo      struct {
+			Name    string `json:"name"`
+			Version string `json:"version"`
+		} `json:"serverInfo"`
+		Tools []struct {
+			Name        string `json:"name"`
+			Description string `json:"description"`
+		} `json:"tools"`
+	}
+	if err := json.Unmarshal(msg.Result, &res); err != nil {
+		log.Printf("[mcp] 会话 %s result 解析失败: %v（原文 %s）", sess.SessionID, err, string(msg.Result))
+		return
+	}
+
+	if res.ProtocolVersion != "" || res.ServerInfo.Name != "" {
+		log.Printf("[mcp] 会话 %s 设备 MCP server: name=%s version=%s protocol=%s",
+			sess.SessionID, res.ServerInfo.Name, res.ServerInfo.Version, res.ProtocolVersion)
+	}
+	if len(res.Tools) == 0 {
+		return
+	}
+	names := make([]string, 0, len(res.Tools))
+	hasMusic := false
+	for _, t := range res.Tools {
+		names = append(names, t.Name)
+		if strings.Contains(t.Name, "music") {
+			hasMusic = true
+		}
+	}
+	s.devices.SetTools(sess.SessionID, names)
+	log.Printf("[mcp] 会话 %s 设备工具 %d 个: %v", sess.SessionID, len(names), names)
+	if hasMusic {
+		log.Printf("[mcp] 会话 %s ✅ 设备具备音乐能力，点歌可直接走设备端工具，无需刷固件", sess.SessionID)
+	} else {
+		log.Printf("[mcp] 会话 %s ⚠️ 设备未注册任何 music 工具（普通固件），点歌无法出声", sess.SessionID)
 	}
 }
 

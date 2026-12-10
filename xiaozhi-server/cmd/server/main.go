@@ -121,8 +121,11 @@ func main() {
 	// ---------- 管线（先无 sender 构造，WS 层为每个连接注入） ----------
 	// VAD：auto 模式下设备端不判停，由 Python Silero VAD 服务端做端点检测。
 	vadClient := capability.NewVADHTTPClient("http://127.0.0.1:8001/vad")
+	// 音乐转码：复用 TTS 服务的 ffmpeg 链路把 mp3 直链转成 60ms Opus 帧，
+	// 走对话同一条音频通道下发给设备 —— 普通固件也能出声，无需音乐固件。
+	musicAudio := capability.NewMusicAudioHTTP("http://127.0.0.1:8002")
 	pipe := pipeline.New(caps, tools, codec, nil, cfg.Session.MemoryTurns).
-		SetHistory(histStore).SetVAD(vadClient)
+		SetHistory(histStore).SetVAD(vadClient).SetMusicAudio(musicAudio)
 
 	// ---------- HTTP 路由：OTA + WS ----------
 	mux := http.NewServeMux()

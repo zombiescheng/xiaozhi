@@ -119,8 +119,10 @@ def main():
 
     stt_text = ""
     play_url = ""
-    deadline = time.time() + 90
-    audio_bytes = 0
+    deadline = time.time() + 150
+    audio_bytes = 0          # 总下行音频字节
+    audio_after_play = 0     # play_url 之后的音频字节（= 音乐帧）
+    play_at = 0.0
     tts_started = False
 
     while time.time() < deadline:
@@ -130,6 +132,11 @@ def main():
             break
         if isinstance(msg, bytes):
             audio_bytes += len(msg)
+            if play_at:
+                audio_after_play += len(msg)
+                if audio_after_play >= 40000:
+                    print(f"  已收到 {audio_after_play} 字节音乐音频（约 {audio_after_play/120:.0f} 帧）")
+                    break
             continue
         try:
             f = json.loads(msg)
@@ -168,14 +175,19 @@ def main():
                     return ""
 
                 play_url = find_url(f)
-                if play_url:
-                    break
+                if play_url and not play_at:
+                    play_at = time.time()
+                    print("  继续等待音乐音频帧（服务端转码后走 TTS 通道下发）…")
         elif t == "tts" and f.get("state") == "sentence_start":
             print(f"  句子: {f.get('text')}")
 
     check("识别到点歌指令", "稻香" in stt_text or "播放" in stt_text, stt_text)
     check("服务端下发 play_url", bool(play_url), play_url or "未收到 mcp play_url 帧")
     check("play_url 指向本后台拉流代理", "/api/stream/" in play_url, play_url)
+
+    # 关键断言：普通固件没有 MP3 解码，音乐必须由服务端转成 Opus 帧推下来。
+    check("音乐以 Opus 帧下发（普通固件可播）", audio_after_play > 20000,
+          f"play_url 之后仅收到 {audio_after_play} 字节音频")
 
     print("拉流验证:", play_url)
     req = urllib.request.Request(play_url, headers={"User-Agent": "e2e"})

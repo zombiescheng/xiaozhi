@@ -159,10 +159,23 @@ cd music-source && node server.mjs        # 或双击 xiaozhi-server\run-music.b
 - 串行 + 退避重试，HTTP 请求走内部队列，避免被上游限流
 - 换源只需改 server.mjs 里的 `upstream()`，Go 后台零改动
 
-**设备侧（关键）**：喇叭放音乐必须烧录 `xiaozhi-esp32-music-player` 音乐固件（PSRAM ≥ 8MB）。
-本后台下发的 `play_url` 帧是对齐该固件的 mcp 工具调用；**普通固件（如 2.6.0）不认识这个帧，
-会正常聊天但放不出音乐**。M1/M2 的对话用现有官方固件即可。
-烧录工具见上层目录 `tools/music-firmware-flasher.html`。
+**设备侧：普通固件即可出声，无需刷音乐固件。**
+
+点歌同时走两条路，按设备能力自动择一：
+
+| 通道 | 下发内容 | 需要的固件 | 音质 |
+|---|---|---|---|
+| TTS 音频通道（默认） | 服务端把 mp3 转成 60ms Opus 帧，与对话语音走同一条流 | **普通固件**（如 2.6.0） | 16kHz 单声道，≈ 电话音质 |
+| play_url + 本地拉流 | mcp 帧 `play_url`，设备自己 HTTP 拉 mp3 并解码 | 音乐固件（PSRAM ≥ 8MB） | 原始 mp3 |
+
+服务端同时下发两者：普通固件忽略 `play_url`、直接播 Opus 帧；音乐固件两条都收，按自身策略播放。
+这条设计对齐 `xinnan-tech/xiaozhi-esp32-server` 的 `play_music` 插件——它同样是把音频文件
+解码成 PCM 再用 libopus 编成 60ms 帧塞进 TTS 音频队列，因此不依赖任何专用固件。
+
+想升级音质再刷音乐固件（可选）：`tools/music-firmware-flasher.html`（需先运行同目录的
+`启动烧录器.bat`，Web Serial 只允许在 localhost 下使用）。
+
+播放中用户喊唤醒词 → 服务端打断音乐并立刻进入收音，不会把人锁在几分钟的播放里。
 
 **自测**：`python test/e2e_music_sim.py` 模拟设备点歌，校验 ASR→LLM→工具→play_url→拉流全链路。
 
