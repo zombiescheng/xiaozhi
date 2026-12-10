@@ -41,6 +41,8 @@ import socket
 import sys
 import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+from singleton import acquire_singleton
 from urllib.parse import urlparse
 
 VOICE = os.getenv("TTS_VOICE", "zh-CN-XiaoxiaoNeural")
@@ -220,6 +222,10 @@ def _port_taken(host: str, port: int, timeout: float = 1.0) -> bool:
 
 
 if __name__ == "__main__":
+    # 双保险：命名互斥体是原子的（挡住同时启动的竞态），端口探测给出更好懂的提示
+    if not acquire_singleton(f"xiaozhi-tts-{PORT}"):
+        print(f"[tts] 端口 {PORT} 已有 TTS 实例在运行（互斥体占用），本进程退出")
+        sys.exit(2)
     if _port_taken(LISTEN, PORT):
         print(f"[tts] 端口 {PORT} 已有服务在监听，本进程退出（避免双实例抢同一端口）")
         sys.exit(2)
