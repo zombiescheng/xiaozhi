@@ -44,7 +44,11 @@ set "HTTPS_PROXY="
 set "http_proxy="
 set "https_proxy="
 
-echo [音源] 监听 8010，音源=网易云官方接口
+rem ===== 可选：外部 LX 音源（能拿到网易云匿名接口不给的版权曲直链）=====
+rem 音源地址/Key 不写在这里，统一放 xiaozhi-server\.env 的 MUSIC_LX_* 三项，
+rem server.mjs 启动时会自动读取，避免 Key 进入版本库。
+
+echo [音源] 监听 8010（聆澜音源优先，网易云官方兜底）
 cd /d "%~dp0music-source"
 node server.mjs
 echo.
