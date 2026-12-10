@@ -37,6 +37,8 @@ import base64
 import io
 import json
 import os
+import socket
+import sys
 import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse
@@ -199,7 +201,28 @@ class Handler(BaseHTTPRequestHandler):
             print(f"[tts] {self.address_string()} {fmt % args}")
 
 
+def _port_taken(host: str, port: int, timeout: float = 1.0) -> bool:
+    """端口上是否已有服务在监听。
+
+    ThreadingHTTPServer 默认 allow_reuse_address=True，Windows 上这会让两个进程
+    「都绑定成功」同一端口：请求随机落到不同进程，一会儿正常一会儿 500，
+    排查起来极费劲。同一端口只允许一个实例。
+    """
+    probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    probe.settimeout(timeout)
+    try:
+        probe.connect((host if host not in ("0.0.0.0", "::") else "127.0.0.1", port))
+        return True
+    except OSError:
+        return False
+    finally:
+        probe.close()
+
+
 if __name__ == "__main__":
+    if _port_taken(LISTEN, PORT):
+        print(f"[tts] 端口 {PORT} 已有服务在监听，本进程退出（避免双实例抢同一端口）")
+        sys.exit(2)
     print(f"[tts] edge-tts 服务启动: http://{LISTEN}:{PORT}/tts")
     print(f"[tts] voice={VOICE} rate={RATE} volume={VOLUME} pitch={PITCH}")
     print(f"[tts] sample_rate={SAMPLE_RATE} frame_ms={FRAME_MS}")
