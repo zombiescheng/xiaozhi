@@ -41,12 +41,15 @@ type Pipeline struct {
 }
 
 type pipelineState struct {
-	mu       sync.Mutex
-	buffers  map[string][]byte
-	aborts   map[string]context.CancelFunc
-	vad      map[string]*vadSession // auto 模式的端点检测状态（按 session 隔离）
-	cooldown map[string]time.Time   // TTS 结束后的短暂冷却：拒绝设备拾回尾音触发的 listen
-	vadErrAt map[string]time.Time   // VAD 服务不可达时的告警时间，用于限流打印
+	mu        sync.Mutex
+	buffers   map[string][]byte
+	aborts    map[string]context.CancelFunc
+	vad       map[string]*vadSession // auto 模式的端点检测状态（按 session 隔离）
+	deferred  map[string]bool        // 播放/思考期间收到的 listen start：本轮结束后再进入收音
+	lastReply map[string]string      // 上一句回复全文，用于回声相似度过滤
+	replyAt   map[string]time.Time   // 上一句回复结束时间
+	modes     map[string]string      // 最近一次 listen 的 mode，恢复收音时复用
+	vadErrAt  map[string]time.Time   // VAD 服务不可达时的告警时间，用于限流打印
 }
 
 // vadSession 记录一轮 auto 收音的有声/静音统计。
@@ -75,11 +78,14 @@ func New(caps *capability.Registry, tools *tool.Registry, codec audio.Codec, sen
 		sender:      sender,
 		memoryTurns: memoryTurns,
 		state: &pipelineState{
-			buffers:  make(map[string][]byte),
-			aborts:   make(map[string]context.CancelFunc),
-			vad:      make(map[string]*vadSession),
-			cooldown: make(map[string]time.Time),
-			vadErrAt: make(map[string]time.Time),
+			buffers:   make(map[string][]byte),
+			aborts:    make(map[string]context.CancelFunc),
+			vad:       make(map[string]*vadSession),
+			deferred:  make(map[string]bool),
+			lastReply: make(map[string]string),
+			replyAt:   make(map[string]time.Time),
+			modes:     make(map[string]string),
+			vadErrAt:  make(map[string]time.Time),
 		},
 	}
 }
@@ -108,35 +114,25 @@ func (p *Pipeline) OnListen(ctx context.Context, sess *session.Context, state, m
 	switch state {
 	case "start", "detect":
 		// 防回声自触发：TTS 播放/LLM 思考期间，设备扬声器声音会被麦克风拾回，
-		// 端侧可能误判为用户唤醒而发 listen start。若此时进入 listening，
-		// 上行回声又会被 Silero 当成语音，形成“自己说话把自己打断”的循环。
+		// 端侧可能误判为用户唤醒而发 listen start。此时不能立刻进收音（会把
+		// 自己的声音当用户语音，形成“自己说话把自己打断”的循环）。
+		//
+		// 但也**绝不能静默丢弃**：丢掉之后设备仍然认为自己“在收音”并持续推流，
+		// 而服务端因为状态不是 listening 会把所有上行帧扔掉，两边状态永久错位。
+		// 现象就是「小智只回复第一句，后面再叫它也没反应」——23:39:58 实测日志里
+		// TTS 结束后 28ms 就到了 listen start，被冷却期挡掉后再无任何反应。
+		// 正解是记下来，等本轮播放结束再进入收音。
 		if st := sess.GetState(); st == session.StateThinking || st == session.StateSpeaking {
-			log.Printf("[pipeline] 会话 %s 播放/思考期间忽略 listen %s（防回声自触发）", sess.SessionID, state)
+			p.state.mu.Lock()
+			p.state.deferred[sess.SessionID] = true
+			p.state.mu.Unlock()
+			log.Printf("[pipeline] 会话 %s 播放/思考期间收到 listen %s：延后到本轮结束再收音（防回声，同时避免状态错位）",
+				sess.SessionID, state)
 			return nil
 		}
-		// 播放刚结束的冷却期：设备扬声器尾音/混响还会被麦克风拾回，
-		// 端侧固件常在这时补发 listen start。此时状态已回 idle，光靠状态门控
-		// 挡不住，必须按时间再挡一段。
-		p.state.mu.Lock()
-		until := p.state.cooldown[sess.SessionID]
-		p.state.mu.Unlock()
-		if time.Now().Before(until) {
-			log.Printf("[pipeline] 会话 %s TTS 冷却期内忽略 listen %s（剩 %dms，防尾音自触发）",
-				sess.SessionID, state, time.Until(until).Milliseconds())
-			return nil
-		}
-		p.state.mu.Lock()
-		p.state.buffers[sess.SessionID] = nil
-		// manual 模式由设备松键发 stop；auto/realtime 才由服务端 VAD 判停
-		autoVAD := mode == "auto" || mode == "realtime"
-		p.state.vad[sess.SessionID] = &vadSession{enabled: autoVAD}
-		p.state.mu.Unlock()
-		// 新一轮收音：清空 Python 侧 VAD 状态（hidden/context/静音计时）
-		if autoVAD && p.vadClient != nil {
-			p.vadClient.Reset(ctx, sess.SessionID)
-		}
-		sess.SetState(session.StateListening)
-		log.Printf("[pipeline] 会话 %s 开始收音 mode=%s", sess.SessionID, mode)
+		// 播放刚结束的瞬间也照常进收音：残留尾音交给 VAD 峰值门槛 + 回声相似度
+		// 过滤去挡。用“拒绝进收音”来挡回声，代价就是设备在听、服务端聋了。
+		p.enterListening(ctx, sess, mode, "")
 	case "stop":
 		sess.SetState(session.StateThinking)
 		p.state.mu.Lock()
@@ -152,6 +148,58 @@ func (p *Pipeline) OnListen(ctx context.Context, sess *session.Context, state, m
 		log.Printf("[pipeline] 未知 listen state=%s", state)
 	}
 	return nil
+}
+
+// enterListening 进入收音：清空上行缓冲、重建 VAD 会话、清掉 Python 侧 VAD 状态。
+//
+// 所有“该开始听用户说话”的路径都收敛到这里（终端 listen start、播放结束时
+// 兑现延后的 listen、本轮提前结束后恢复收音），保证状态机只有一处出口，
+// 不会出现“设备在听、服务端以为在说”的错位。
+func (p *Pipeline) enterListening(ctx context.Context, sess *session.Context, mode, reason string) {
+	p.state.mu.Lock()
+	p.state.buffers[sess.SessionID] = nil
+	p.state.modes[sess.SessionID] = mode
+	// manual 模式由设备松键发 stop；auto/realtime 才由服务端 VAD 判停
+	autoVAD := mode == "auto" || mode == "realtime"
+	p.state.vad[sess.SessionID] = &vadSession{enabled: autoVAD}
+	p.state.mu.Unlock()
+	// 新一轮收音：清空 Python 侧 VAD 状态（hidden/context/静音计时）
+	if autoVAD && p.vadClient != nil {
+		p.vadClient.Reset(ctx, sess.SessionID)
+	}
+	sess.SetState(session.StateListening)
+	log.Printf("[pipeline] 会话 %s 开始收音 mode=%s%s", sess.SessionID, mode, reason)
+}
+
+// looksLikeEcho 判断这次识别结果是不是刚播放内容的残片。
+//
+// 设备 aec:false，尾音偶尔能越过 VAD 峰值门槛，识别出来就是我们自己刚说过的话。
+// 用字重合率和上一句回复比对：真回声是回复的子串，重合率接近 1；用户新问一句
+// 重合率很低。短句（<4 字）不参与判断，避免「你是谁」这种被误杀。
+func (p *Pipeline) looksLikeEcho(sess *session.Context, text string) bool {
+	p.state.mu.Lock()
+	reply := p.state.lastReply[sess.SessionID]
+	at := p.state.replyAt[sess.SessionID]
+	p.state.mu.Unlock()
+	if reply == "" || at.IsZero() || time.Since(at) > echoGuardWindow {
+		return false
+	}
+	spoken := speakableRunes(text)
+	if len(spoken) < 4 {
+		return false
+	}
+	pool := make(map[rune]int, 64)
+	for _, r := range speakableRunes(reply) {
+		pool[r]++
+	}
+	hit := 0
+	for _, r := range spoken {
+		if pool[r] > 0 {
+			pool[r]--
+			hit++
+		}
+	}
+	return float64(hit)/float64(len(spoken)) >= echoMinOverlap
 }
 
 // AppendAudio 追加上行音频帧（Opus）。由 WS 层在收到二进制帧时调用。
@@ -233,30 +281,42 @@ func (p *Pipeline) CheckVAD(sess *session.Context, silenceFrames int) bool {
 	p.state.mu.Unlock()
 
 	p.state.mu.Lock()
-	defer p.state.mu.Unlock()
 	v = p.state.vad[sess.SessionID]
 	if v == nil || v.triggered {
+		p.state.mu.Unlock()
 		return false
 	}
 	if result.HaveVoice {
 		v.voiceFrames++ // 标记本轮检出过语音（每批至少记一次）
 	}
 	v.lastProb = result.Prob
-	if result.Stop {
-		v.triggered = true
-		// 回声门控：设备 aec:false，播放尾音/底噪也会让 Silero 短暂越阈后判停。
-		// 真人说话概率峰值高（实测≈0.9+）、有声帧多；回声两者都极低。
-		// 判停帧本身是静音（Prob 常为 0.000），必须用本轮峰值判断。
-		if result.PeakProb < minVoicePeakProb || result.VoiceFrames < minVoiceFrames {
-			log.Printf("[vad] session=%s 忽略疑似回声判停：peak=%.3f voiceFrames=%d frames=%d",
-				sess.SessionID, result.PeakProb, result.VoiceFrames, v.frameCount)
-			return false
-		}
-		log.Printf("[vad] session=%s Silero 判停：prob=%.3f peak=%.3f voiceFrames=%d frames=%d voiceBatches=%d",
-			sess.SessionID, result.Prob, result.PeakProb, result.VoiceFrames, v.frameCount, v.voiceFrames)
-		return true
+	if !result.Stop {
+		p.state.mu.Unlock()
+		return false
 	}
-	return false
+	peak, voiceFrames, frameCount := result.PeakProb, result.VoiceFrames, v.frameCount
+	// 回声门控：设备 aec:false，播放尾音/底噪也会让 Silero 短暂越阈后判停。
+	// 真人说话概率峰值高（实测≈0.9+）、有声帧多；回声两者都极低。
+	// 判停帧本身是静音（Prob 常为 0.000），必须用本轮峰值判断。
+	if peak < minVoicePeakProb || voiceFrames < minVoiceFrames {
+		// 关键：这一轮被否掉时必须把 triggered 复位。
+		// 旧实现置 true 后不再复位，AppendAudio 会永久跳过后续帧 ——
+		// 一次误判就等于这个会话再也听不到人说话，用户后面怎么叫都没反应。
+		v.triggered = false
+		p.state.mu.Unlock()
+		log.Printf("[vad] session=%s 忽略疑似回声判停：peak=%.3f voiceFrames=%d frames=%d（本轮重新开始）",
+			sess.SessionID, peak, voiceFrames, frameCount)
+		if p.vadClient != nil {
+			// 同时清掉 Python 侧静音计时，否则它认为“已经静音很久”，下一批又会立刻判停
+			p.vadClient.Reset(context.Background(), sess.SessionID)
+		}
+		return false
+	}
+	v.triggered = true
+	p.state.mu.Unlock()
+	log.Printf("[vad] session=%s Silero 判停：prob=%.3f peak=%.3f voiceFrames=%d frames=%d voiceBatches=%d",
+		sess.SessionID, result.Prob, peak, voiceFrames, frameCount, v.voiceFrames)
+	return true
 }
 
 // vadBatchFrames 批量送 VAD 的帧数阈值（每帧 60ms，4 帧约 240ms）。
@@ -268,7 +328,10 @@ const vadBatchFrames = 4
 const (
 	minVoicePeakProb = 0.6
 	minVoiceFrames   = 5 // 5 帧 × 32ms ≈ 160ms 以上的连续语音
-	ttsCooldown      = 900 * time.Millisecond
+	// echoGuardWindow 回复结束后多久内的识别结果要做回声相似度校验
+	echoGuardWindow = 3 * time.Second
+	// echoMinOverlap 与上一句回复的字重合率达到多少判为回声
+	echoMinOverlap = 0.7
 )
 
 // OnAbort 打断：取消当前会话正在跑的对话 goroutine，停止 TTS。
@@ -345,6 +408,25 @@ func (p *Pipeline) Run(parent context.Context, sess *session.Context, audioIn []
 		}
 	}()
 
+	// 兜底恢复收音：本轮若没走到 TTS（识别为空、判为回声、上游报错）就返回，
+	// 会话状态会停在 Thinking，而设备认为自己还在收音、持续推流 ——
+	// 服务端此时丢弃所有上行帧，用户再叫也没反应。统一在这里恢复。
+	// 注意：本 defer 注册早于下面的 TTS 结束 defer，LIFO 下最后执行，
+	// 因此不会覆盖“兑现延后 listen”的结果。
+	completed := false
+	defer func() {
+		if completed || ctx.Err() != nil {
+			return
+		}
+		p.state.mu.Lock()
+		mode := p.state.modes[sess.SessionID]
+		p.state.mu.Unlock()
+		if mode == "" {
+			mode = "auto"
+		}
+		p.enterListening(context.Background(), sess, mode, "（本轮提前结束，恢复收音）")
+	}()
+
 	// 1. ASR：上行 Opus → PCM → 文字（codec 为 noop 时透传）
 	pcm, err := p.codec.DecodeToPCM(ctx, audioIn)
 	if err != nil {
@@ -358,6 +440,13 @@ func (p *Pipeline) Run(parent context.Context, sess *session.Context, audioIn []
 	// 也不能让它触发 LLM→TTS，否则设备就“自己跟自己说话”。
 	if text == "" || !hasSpeakable(text) {
 		log.Printf("[pipeline] 会话 %s 识别为空/纯标点(%q)，跳过", sess.SessionID, text)
+		return nil
+	}
+	// 回声二次过滤：设备 aec:false，尾音偶尔能越过 VAD 峰值门槛，识别出来就是
+	// 我们刚说过的话的残片。命中就丢弃（不显示字幕、不进 LLM/TTS），
+	// 避免“自己跟自己说话”。
+	if p.looksLikeEcho(sess, text) {
+		log.Printf("[pipeline] 会话 %s 判为回声（与上一句回复高度重合），丢弃：%s", sess.SessionID, text)
 		return nil
 	}
 	log.Printf("[pipeline] 会话 %s STT: %s", sess.SessionID, text)
@@ -394,13 +483,23 @@ func (p *Pipeline) Run(parent context.Context, sess *session.Context, audioIn []
 	defer func() {
 		if ttsStarted {
 			_ = p.sender.SendText(newTTSFrame(sess.SessionID, "stop", ""))
-			// 冷却起点放在 stop 帧发出之后：设备收到 stop 才会停播放，
-			// 此时到状态回 idle 之间还可能有尾音被拾回。
 			p.state.mu.Lock()
-			p.state.cooldown[sess.SessionID] = time.Now().Add(ttsCooldown)
+			// 记下这一句回复，供回声相似度过滤比对
+			p.state.lastReply[sess.SessionID] = assistantText
+			p.state.replyAt[sess.SessionID] = time.Now()
+			deferred := p.state.deferred[sess.SessionID]
+			delete(p.state.deferred, sess.SessionID)
+			mode := p.state.modes[sess.SessionID]
 			p.state.mu.Unlock()
-			log.Printf("[pipeline] 会话 %s TTS 结束，%dms 内忽略 listen（防尾音自触发）",
-				sess.SessionID, ttsCooldown.Milliseconds())
+			log.Printf("[pipeline] 会话 %s TTS 结束", sess.SessionID)
+			// 播放期间设备发过来的 listen start 现在可以兑现了：
+			// 设备一直守在收音状态并推流，这里直接把服务端补上，两边不再错位。
+			if deferred {
+				if mode == "" {
+					mode = "auto"
+				}
+				p.enterListening(context.Background(), sess, mode, "（播放结束，兑现播放期间收到的 listen）")
+			}
 		}
 	}()
 
@@ -535,6 +634,7 @@ func (p *Pipeline) Run(parent context.Context, sess *session.Context, audioIn []
 	}
 	sess.TrimHistory(p.memoryTurns)
 	sess.SetState(session.StateIdle)
+	completed = true
 	return nil
 }
 
@@ -555,6 +655,18 @@ func hasSpeakable(s string) bool {
 		}
 	}
 	return false
+}
+
+// speakableRunes 只保留字母/数字，去掉标点与空白后再比对，
+// 免得「，」「。」这类差异拉低回声相似度。
+func speakableRunes(s string) []rune {
+	out := make([]rune, 0, len(s))
+	for _, r := range s {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			out = append(out, r)
+		}
+	}
+	return out
 }
 
 // splitAfterFirst 在 set 中第一个匹配字符之后切开：返回含该标点的前半段和剩余部分。

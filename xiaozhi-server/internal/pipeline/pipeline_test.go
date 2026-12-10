@@ -159,3 +159,75 @@ func TestPipelineIgnoresListenWhileSpeaking(t *testing.T) {
 		t.Fatalf("思考期间 listen detect 不应改变状态, got %v", sess.GetState())
 	}
 }
+
+// 回归：TTS 结束后设备补发的 listen start 必须真的进入收音。
+// 老实现用「冷却期内忽略 listen」挡尾音，结果是设备守在收音状态持续推流、
+// 服务端一直丢帧 —— 用户看到的现象是「只回复第一句，后面叫它也没反应」。
+func TestPipelineListenAfterReplyStartsListening(t *testing.T) {
+	p, _ := newTestPipeline(t, "")
+	sess := session.NewContext("dev", "s4")
+
+	sess.SetState(session.StateIdle)
+	p.state.mu.Lock()
+	p.state.lastReply[sess.SessionID] = "我是小智，你的语音助手。"
+	p.state.replyAt[sess.SessionID] = time.Now()
+	p.state.mu.Unlock()
+
+	if err := p.OnListen(context.Background(), sess, "start", "auto"); err != nil {
+		t.Fatal(err)
+	}
+	if sess.GetState() != session.StateListening {
+		t.Fatalf("回复刚结束时的 listen start 应进入收音, got %v", sess.GetState())
+	}
+	p.state.mu.Lock()
+	v := p.state.vad[sess.SessionID]
+	p.state.mu.Unlock()
+	if v == nil || !v.enabled {
+		t.Fatal("auto 模式进入收音后应创建已启用的 VAD 会话")
+	}
+}
+
+// 回归：播放期间收到的 listen start 不能丢，要记下来延后兑现。
+func TestPipelineListenDuringSpeakingIsDeferred(t *testing.T) {
+	p, _ := newTestPipeline(t, "")
+	sess := session.NewContext("dev", "s5")
+	sess.SetState(session.StateSpeaking)
+
+	if err := p.OnListen(context.Background(), sess, "start", "auto"); err != nil {
+		t.Fatal(err)
+	}
+	if sess.GetState() != session.StateSpeaking {
+		t.Fatalf("播放期间不应立刻进入收音, got %v", sess.GetState())
+	}
+	p.state.mu.Lock()
+	deferred := p.state.deferred[sess.SessionID]
+	p.state.mu.Unlock()
+	if !deferred {
+		t.Fatal("播放期间的 listen start 必须记入 deferred，否则播放结束后无人兑现")
+	}
+}
+
+// 回声相似度：残片应命中，新问题不应命中。
+func TestLooksLikeEcho(t *testing.T) {
+	p, _ := newTestPipeline(t, "")
+	sess := session.NewContext("dev", "s6")
+	p.state.mu.Lock()
+	p.state.lastReply[sess.SessionID] = "我是小智，你的语音助手。可以陪你聊天、回答问题，也能帮你播放想听的歌。"
+	p.state.replyAt[sess.SessionID] = time.Now()
+	p.state.mu.Unlock()
+
+	cases := []struct {
+		text string
+		echo bool
+	}{
+		{"能帮你播放想听的歌", true},   // 回复的尾句（典型回声残片）
+		{"可以陪你聊天回答问题", true}, // 中间片段
+		{"今天天气怎么样", false},    // 新问题
+		{"你是谁", false},          // 短句不参与判断
+	}
+	for _, c := range cases {
+		if got := p.looksLikeEcho(sess, c.text); got != c.echo {
+			t.Errorf("looksLikeEcho(%q)=%v, want %v", c.text, got, c.echo)
+		}
+	}
+}
