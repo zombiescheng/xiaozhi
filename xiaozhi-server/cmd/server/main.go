@@ -73,11 +73,18 @@ func main() {
 	musicStore := music.NewStore(cfg.Music.CacheTTLMin)
 	if cfg.Music.SourceURL != "" {
 		if h, e := musicClient.Health(ctx); e == nil {
-			log.Printf("音源服务在线: %v", h["platforms"])
+			// 新版音源服务上报 platform；老版报 platforms 数组
+			if p, ok := h["platform"]; ok {
+				log.Printf("音源服务在线: platform=%v", p)
+			} else {
+				log.Printf("音源服务在线: %v", h["platforms"])
+			}
 		} else {
 			log.Printf("音源服务暂不可达（%v），music_play 注册但仍会失败", e)
 		}
 	}
+	// 这个地址会写进下发给设备的 play_url，必须是设备能访问的局域网地址
+	log.Printf("音乐拉流基址: %s（设备拿到的 play_url 前缀）", cfg.Music.PlayBaseURL)
 
 	// ---------- S3：注册工具（配置 enabled 控制） ----------
 	tools := tool.NewRegistry()

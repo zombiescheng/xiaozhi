@@ -5,7 +5,7 @@ if not exist logs mkdir logs
 
 echo ============================================
 echo   小智自建后台  一键启动
-echo   ASR 8001  /  TTS 8002  /  Go 服务 8000
+echo   ASR 8001 / TTS 8002 / 音源 8010 / Go 服务 8000
 echo ============================================
 echo.
 
@@ -47,6 +47,12 @@ if defined PORT_GO (
   echo [占用] 端口 8000 ^(主服务^) 已被 PID %PORT_GO% 占用
   set "BUSY=1"
 )
+set "PORT_MUSIC="
+for /f "tokens=5" %%p in ('netstat -ano ^| findstr /R /C:":8010 .*LISTENING"') do set "PORT_MUSIC=%%p"
+if defined PORT_MUSIC (
+  echo [占用] 端口 8010 ^(音源^) 已被 PID %PORT_MUSIC% 占用
+  set "BUSY=1"
+)
 if defined BUSY (
   echo.
   echo [提示] 上面的端口已被占用，多半是上次启动的服务还在跑。
@@ -56,18 +62,21 @@ if defined BUSY (
   exit /b 1
 )
 
-echo [1/3] 启动 ASR + VAD（8001）...
+echo [1/4] 启动音源（8010）...
+start "小智-音源-8010" run-music.bat
+timeout /t 2 /nobreak >nul
+echo [2/4] 启动 ASR + VAD（8001）...
 start "小智-ASR-8001" run-asr.bat
 timeout /t 2 /nobreak >nul
-echo [2/3] 启动 TTS（8002）...
+echo [3/4] 启动 TTS（8002）...
 start "小智-TTS-8002" run-tts.bat
 timeout /t 2 /nobreak >nul
-echo [3/3] 启动 Go 主服务（8000）...
+echo [4/4] 启动 Go 主服务（8000）...
 start "小智-主服务-8000" run-server.bat
 
 echo.
-echo 等待服务就绪（约 12 秒）...
-timeout /t 12 /nobreak >nul
+echo 等待服务就绪（约 14 秒）...
+timeout /t 14 /nobreak >nul
 echo.
 echo ---------- 启动结果自检 ----------
 set "CODE="
@@ -77,15 +86,18 @@ set "CODE="
 for /f "delims=" %%c in ('curl -s -o nul -m 6 -w "%%{http_code}" http://127.0.0.1:8002/healthz 2^>nul') do set "CODE=%%c"
 if "%CODE%"=="200" (echo   [OK]   TTS        8002  HTTP 200) else (echo   [FAIL] TTS        8002  HTTP %CODE%)
 set "CODE="
+for /f "delims=" %%c in ('curl -s -o nul -m 6 -w "%%{http_code}" http://127.0.0.1:8010/healthz 2^>nul') do set "CODE=%%c"
+if "%CODE%"=="200" (echo   [OK]   音源       8010  HTTP 200) else (echo   [FAIL] 音源       8010  HTTP %CODE%)
+set "CODE="
 for /f "delims=" %%c in ('curl -s -o nul -m 6 -w "%%{http_code}" http://127.0.0.1:8000/api/admin/overview 2^>nul') do set "CODE=%%c"
 if "%CODE%"=="200" (echo   [OK]   Go 主服务  8000  HTTP 200) else (echo   [FAIL] Go 主服务  8000  HTTP %CODE%)
 echo.
-echo 三项都是 200 就表示启动成功。
+echo 四项都是 200 就表示启动成功（点歌还需要设备刷音乐固件）。
 echo   管理台:  http://127.0.0.1:8000/
 echo   运行日志: 管理台 -^> 运行日志
 echo   设备 OTA: http://^<本机IP^>:8000/xiaozhi/ota/
 echo.
-echo 三个服务各自占一个窗口，关掉窗口即停该服务；也可运行 stop-services.bat。
+echo 四个服务各自占一个窗口，关掉窗口即停该服务；也可运行 stop-services.bat。
 echo.
 pause
 exit /b 0

@@ -4,10 +4,61 @@ package config
 
 import (
 	"fmt"
+	"net"
 	"os"
+	"strings"
 
 	"gopkg.in/yaml.v3"
 )
+
+// LocalIPv4 返回本机面向局域网的 IPv4 地址。
+// 先用 UDP dial 取出口地址（不会真的发包），失败再枚举网卡并跳过虚拟网卡。
+// 用途：music.play_base_url 要下发成设备能访问的地址，绝不能是 127.0.0.1。
+func LocalIPv4() string {
+	if c, err := net.Dial("udp", "8.8.8.8:80"); err == nil {
+		defer c.Close()
+		if a, ok := c.LocalAddr().(*net.UDPAddr); ok && a.IP.To4() != nil && !a.IP.IsLoopback() {
+			return a.IP.String()
+		}
+	}
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		return ""
+	}
+	var fallback string
+	for _, ifi := range ifaces {
+		if ifi.Flags&net.FlagUp == 0 || ifi.Flags&net.FlagLoopback != 0 {
+			continue
+		}
+		name := strings.ToLower(ifi.Name)
+		virtual := false
+		for _, kw := range []string{"docker", "vmware", "virtualbox", "vbox", "hyper-v", "vethernet", "tap", "tun", "utun", "wsl"} {
+			if strings.Contains(name, kw) {
+				virtual = true
+				break
+			}
+		}
+		addrs, _ := ifi.Addrs()
+		for _, a := range addrs {
+			ipnet, ok := a.(*net.IPNet)
+			if !ok {
+				continue
+			}
+			ip := ipnet.IP.To4()
+			if ip == nil || ip.IsLoopback() || ip.IsLinkLocalUnicast() {
+				continue
+			}
+			if virtual {
+				if fallback == "" {
+					fallback = ip.String()
+				}
+				continue
+			}
+			return ip.String()
+		}
+	}
+	return fallback
+}
 
 // Config 顶层配置，字段与 configs/config.yaml 一一对应。
 type Config struct {
@@ -143,6 +194,19 @@ func (c *Config) defaults() {
 	}
 	if c.Audio.Codec == "" {
 		c.Audio.Codec = "noop"
+	}
+	// play_base_url 决定设备拿到的拉流地址：必须是设备能访问的局域网 IP。
+	// 留空、或填了 127.0.0.1 / localhost，等于让 ESP32 连它自己，一律改写为自动探测。
+	if c.Music.PlayBaseURL == "" ||
+		strings.Contains(c.Music.PlayBaseURL, "127.0.0.1") ||
+		strings.Contains(c.Music.PlayBaseURL, "localhost") {
+		port := "8000"
+		if i := strings.LastIndex(c.Server.ListenAddr, ":"); i >= 0 && i+1 < len(c.Server.ListenAddr) {
+			port = c.Server.ListenAddr[i+1:]
+		}
+		if ip := LocalIPv4(); ip != "" {
+			c.Music.PlayBaseURL = "http://" + ip + ":" + port
+		}
 	}
 }
 

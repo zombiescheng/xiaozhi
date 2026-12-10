@@ -65,9 +65,16 @@ type ChatRequest struct {
 }
 
 // Message 对话消息。
+//
+// 工具调用闭环需要完整的三段结构，缺一段严格网关（含 new-api、OpenAI 官方）
+// 会直接 400 拒绝「role=tool 找不到对应的 tool_calls」：
+//
+//	assistant(tool_calls)  → tool(tool_call_id, content)  → assistant(自然语言)
 type Message struct {
-	Role    string // system / user / assistant / tool
-	Content string
+	Role       string // system / user / assistant / tool
+	Content    string
+	ToolCalls  []ToolCall // 仅 role=assistant 且发起工具调用时填
+	ToolCallID string     // 仅 role=tool 时填，对应发起时 ToolCall.ID
 }
 
 // ChatChunk LLM 流式输出的块。
@@ -86,6 +93,7 @@ type ToolSpec struct {
 
 // ToolCall LLM 请求调用工具的参数。
 type ToolCall struct {
+	ID        string         `json:"id"`        // 供应商给的调用 id，回灌 tool 消息时要用
 	Name      string         `json:"name"`
 	Arguments map[string]any `json:"arguments"`
 }

@@ -39,10 +39,10 @@ func (l *OpenAILLM) Init(ctx context.Context, cfg Config) error {
 
 // oaiMessage / oaiTool 是对外 JSON 的形状，与 capability 内部类型解耦。
 type oaiMessage struct {
-	Role       string     `json:"role"`
-	Content    string     `json:"content"`
-	ToolCalls  []oaiCall  `json:"tool_calls,omitempty"`
-	ToolCallID string     `json:"tool_call_id,omitempty"`
+	Role       string    `json:"role"`
+	Content    string    `json:"content,omitempty"`
+	ToolCalls  []oaiCall `json:"tool_calls,omitempty"`
+	ToolCallID string    `json:"tool_call_id,omitempty"`
 }
 type oaiCall struct {
 	ID       string       `json:"id"`
@@ -68,7 +68,21 @@ func (l *OpenAILLM) Chat(ctx context.Context, req ChatRequest) (<-chan ChatChunk
 
 	msgs := make([]oaiMessage, 0, len(req.Messages))
 	for _, m := range req.Messages {
-		msgs = append(msgs, oaiMessage{Role: m.Role, Content: m.Content})
+		om := oaiMessage{Role: m.Role, Content: m.Content, ToolCallID: m.ToolCallID}
+		// assistant 发起工具调用时，必须把 tool_calls 原样带上，
+		// 否则后续的 role=tool 消息在严格网关上会被判为“孤立工具结果”。
+		for _, tc := range m.ToolCalls {
+			args, _ := json.Marshal(tc.Arguments)
+			om.ToolCalls = append(om.ToolCalls, oaiCall{
+				ID:   tc.ID,
+				Type: "function",
+				Function: oaiFunction{
+					Name:      tc.Name,
+					Arguments: string(args),
+				},
+			})
+		}
+		msgs = append(msgs, om)
 	}
 	bodyMap := map[string]any{
 		"model":    l.model,
@@ -135,7 +149,7 @@ func (l *OpenAILLM) consumeSSE(ctx context.Context, resp *http.Response, out cha
 			for _, c := range callAcc {
 				var args map[string]any
 				_ = json.Unmarshal([]byte(c.args), &args)
-				out <- ChatChunk{ToolCall: &ToolCall{Name: c.name, Arguments: args}}
+				out <- ChatChunk{ToolCall: &ToolCall{ID: c.id, Name: c.name, Arguments: args}}
 			}
 			out <- ChatChunk{Done: true}
 			return
@@ -171,7 +185,7 @@ func (l *OpenAILLM) consumeSSE(ctx context.Context, resp *http.Response, out cha
 	for _, c := range callAcc {
 		var args map[string]any
 		_ = json.Unmarshal([]byte(c.args), &args)
-		out <- ChatChunk{ToolCall: &ToolCall{Name: c.name, Arguments: args}}
+		out <- ChatChunk{ToolCall: &ToolCall{ID: c.id, Name: c.name, Arguments: args}}
 	}
 	out <- ChatChunk{Done: true}
 }

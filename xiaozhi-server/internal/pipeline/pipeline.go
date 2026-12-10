@@ -459,15 +459,7 @@ func (p *Pipeline) Run(parent context.Context, sess *session.Context, audioIn []
 
 	// 3. 构造 LLM 请求：system prompt（含 speaker_id 分支）+ 历史 + 工具列表
 	messages := buildMessages(sess, text, speakerID)
-	req := capability.ChatRequest{
-		Messages:  messages,
-		Tools:     p.tools.Specs(),
-		SpeakerID: speakerID,
-	}
-	stream, err := llm.Chat(ctx, req)
-	if err != nil {
-		return fmt.Errorf("LLM 调用: %w", err)
-	}
+	toolSpecs := p.tools.Specs()
 
 	// 4. TTS 流水线：LLM 边出字边分句 → 后台串行合成 → 音频队列按序下发。
 	//
@@ -575,32 +567,44 @@ func (p *Pipeline) Run(parent context.Context, sess *session.Context, audioIn []
 		pending.Reset()
 	}
 
-	for chunk := range stream {
-		if ctx.Err() != nil {
+	// 5. LLM ↔ 工具循环（最多两轮）
+	//
+	// 老实现只跑一轮：模型调用工具后，结果只塞进会话历史，既不回灌给模型，
+	// 也不播报 —— 用户听不到任何声音，只在后台看到「工具 music_play 调用失败」。
+	// 现在：
+	//   第一轮带工具，模型可以发起 function_call；
+	//   工具执行完按 assistant(tool_calls) → tool(tool_call_id) 结构回灌；
+	//   第二轮不带工具，让模型用一句口语播报结果（避免反复调用形成循环）。
+	var toolContent string
+	var toolCalled bool
+	for round := 0; round < 2; round++ {
+		req := capability.ChatRequest{Messages: messages, Tools: toolSpecs, SpeakerID: speakerID}
+		if round > 0 {
+			req.Tools = nil
+		}
+		stream, err := llm.Chat(ctx, req)
+		if err != nil {
+			if round == 0 {
+				return fmt.Errorf("LLM 调用: %w", err)
+			}
+			log.Printf("[pipeline] 会话 %s 工具结果播报失败: %v", sess.SessionID, err)
 			break
 		}
-		if chunk.ToolCall != nil {
-			flush() // 工具调用前先把已攒的文本说完，避免和工具结果串句
-			// S3：工具调用 → 注册中心分发 → 结果作为 tool message
-			argsJSON, _ := json.Marshal(chunk.ToolCall.Arguments)
-			callRec := history.ToolCallRecord{Name: chunk.ToolCall.Name, Args: string(argsJSON)}
-			res, err := p.tools.Call(ctx, chunk.ToolCall.Name, chunk.ToolCall.Arguments, sess)
-			if err != nil {
-				log.Printf("[pipeline] 工具 %s 调用失败: %v", chunk.ToolCall.Name, err)
-				callRec.Error = err.Error()
-				sess.AddMessage("tool", "工具调用失败："+err.Error())
-			} else {
-				callRec.Result = res.Content
-				sess.AddMessage("tool", res.Content)
-				// M3: 工具返回 play_url → 通过 mcp 帧下发，让设备播放拉流地址。
-				if playURL, ok := res.Data["play_url"].(string); ok && playURL != "" {
-					_ = p.sender.SendText(newPlayURLFrame(sess.SessionID, playURL, res.Data))
-				}
+
+		var calls []capability.ToolCall
+		var roundText strings.Builder
+		for chunk := range stream {
+			if ctx.Err() != nil {
+				break
 			}
-			toolCalls = append(toolCalls, callRec) // M3: 记录工具调用
-			continue
-		}
-		if chunk.Text != "" {
+			if chunk.ToolCall != nil {
+				calls = append(calls, *chunk.ToolCall)
+				continue
+			}
+			if chunk.Text == "" {
+				continue
+			}
+			roundText.WriteString(chunk.Text)
 			assistantText += chunk.Text
 			pending.WriteString(chunk.Text)
 
@@ -624,11 +628,65 @@ func (p *Pipeline) Run(parent context.Context, sess *session.Context, audioIn []
 				}
 			}
 		}
+		flush()
+
+		if len(calls) == 0 {
+			break
+		}
+
+		// 工具调用：assistant 的调用记录必须带 id 进历史，否则回灌的
+		// role=tool 消息在严格网关上会被判为“孤立工具结果”直接 400。
+		toolCalled = true
+		messages = append(messages, capability.Message{
+			Role:      "assistant",
+			Content:   roundText.String(),
+			ToolCalls: calls,
+		})
+		for _, call := range calls {
+			argsJSON, _ := json.Marshal(call.Arguments)
+			callRec := history.ToolCallRecord{Name: call.Name, Args: string(argsJSON)}
+			var content string
+			res, callErr := p.tools.Call(ctx, call.Name, call.Arguments, sess)
+			if callErr != nil {
+				log.Printf("[pipeline] 工具 %s 调用失败: %v", call.Name, callErr)
+				callRec.Error = callErr.Error()
+				content = "工具调用失败：" + callErr.Error()
+			} else {
+				callRec.Result = res.Content
+				content = res.Content
+				// M3: 工具返回 play_url → 通过 mcp 帧下发，让设备播放拉流地址。
+				if playURL, ok := res.Data["play_url"].(string); ok && playURL != "" {
+					_ = p.sender.SendText(newPlayURLFrame(sess.SessionID, playURL, res.Data))
+					log.Printf("[pipeline] 会话 %s 已下发 play_url: %s（%v / %v）",
+						sess.SessionID, playURL, res.Data["song"], res.Data["singer"])
+				}
+			}
+			if content == "" {
+				content = "已完成"
+			}
+			toolCalls = append(toolCalls, callRec) // M3: 记录工具调用
+			toolContent = content
+			messages = append(messages, capability.Message{
+				Role:       "tool",
+				Content:    content,
+				ToolCallID: call.ID,
+			})
+		}
+		log.Printf("[pipeline] 会话 %s 工具调用完成（%d 个），请求模型播报结果", sess.SessionID, len(calls))
 	}
-	flush()        // 尾句入队
-	close(synthCh) // 通知 worker 收工
-	synthWG.Wait() // 等所有句子合成完
-	sendWG.Wait()  // 等所有音频帧发完
+
+	// 工具调用后模型没说话（第二轮失败或沉默）时，直接用工具返回的文本播报，
+	// 否则用户看到设备动了一下却没有声音。
+	if toolCalled && strings.TrimSpace(assistantText) == "" && toolContent != "" {
+		log.Printf("[pipeline] 会话 %s 模型未播报工具结果，兜底播报: %s", sess.SessionID, toolContent)
+		assistantText = toolContent
+		enqueue(toolContent)
+		flush()
+	}
+
+	close(synthCh)  // 通知 worker 收工
+	synthWG.Wait()  // 等所有句子合成完
+	sendWG.Wait()   // 等所有音频帧发完
 	if assistantText != "" {
 		sess.AddMessage("assistant", assistantText)
 	}
@@ -700,6 +758,11 @@ func splitAfterLast(s, set string) (head, rest string, ok bool) {
 // speaker_id 为空时不注入身份句——单人场景行为与无插槽时完全一致。
 func buildMessages(sess *session.Context, current, speakerID string) []capability.Message {
 	sys := "你是小智，一个简洁友好的语音助手。回答尽量口语化、简短。"
+	// 工具使用约定：不写清楚，模型就只是嘴上答应「这就给你播放」而根本不调用工具，
+	// 设备端收不到 play_url 帧，表现就是「说了但没声音」。
+	sys += "你有点歌能力。当用户说「播放/放一首/来一首/我想听 XX」时，必须调用 music_play 工具，" +
+		"不要仅用文字答应。工具返回结果后，用一句话告诉用户正在播放哪首歌，不要编造歌曲信息；" +
+		"如果工具返回失败，如实说明原因并建议换一首。"
 	if speakerID != "" {
 		sys += fmt.Sprintf("当前说话人是 %s，请据此个性化你的回答。", speakerID)
 	}

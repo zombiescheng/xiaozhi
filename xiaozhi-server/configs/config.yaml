@@ -50,6 +50,6 @@ music:
   # M3 音乐：Node 音源服务地址（先启动 music-source/server.mjs，端口 8010）
   source_url: "http://127.0.0.1:8010"
   # 下发给设备的拉流代理前缀——必须是设备能访问的局域网 IP，不能写 localhost
-  play_base_url: "http://192.168.1.100:8000"
+  play_base_url: ""   # 留空自动探测局域网 IP（设备拉流用，不能是 127.0.0.1）
   quality: "128k"          # 128k / 320k / flac
   cache_ttl_min: 30        # 播放直链缓存有效期

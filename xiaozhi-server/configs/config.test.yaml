@@ -35,6 +35,6 @@ history:
     max_records: 1000
 music:
     source_url: "http://127.0.0.1:8010"
-    play_base_url: "http://127.0.0.1:8000"
+    play_base_url: ""   # 留空自动探测局域网 IP（设备拉流用，不能是 127.0.0.1）
     quality: "128k"
     cache_ttl_min: 30

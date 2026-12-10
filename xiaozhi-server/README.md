@@ -135,30 +135,36 @@ python sherpa_asr_server.py
 
 ### 4. M3 音乐点播
 
-音乐链路把"音源层"从播放器里剥离出来，Go 后台只认一个标准接口，源脚本可随时替换。
+音乐链路把"音源层"从播放器里剥离出来，Go 后台只认 search / url 两个标准接口，音源实现可替换。
 
 ```bash
-# ① 启动 Node 音源服务（加载你的 my-source.js，端口 8010）
-cd music-source && node server.mjs        # 或双击「启动音源服务.bat」
+# ① 启动音源服务（8010，零依赖，只需 Node 18+）
+cd music-source && node server.mjs        # 或双击 xiaozhi-server\run-music.bat
 
 # ② config.yaml 配好 music 段
 #    source_url: http://127.0.0.1:8010
-#    play_base_url: http://<局域网IP>:8000   ← 设备能访问的本后台地址
+#    play_base_url: ""    ← 留空自动探测局域网 IP（写成 127.0.0.1 设备也访问不到）
 #    enabled 工具: ["music_play"]
 
 # ③ 重启 Go 服务，管理台「音源与音乐」页可测试搜索
 ```
 
-**链路**：说「播放稻香」→ LLM 调用 `music_play` → 音源服务搜歌并解析直链 →
-后台缓存直链、下发 `/api/stream/{id}` 给设备 → 设备从后台拉流播放。
-设备只访问局域网后台，不碰外网 HTTPS / 鉴权 / 跨域。
+**链路**：说「播放稻香」→ LLM 调用 `music_play`（第一轮）→ 音源服务搜索并按可播性排序 →
+后台缓存直链、下发 mcp 帧 `play_url: /api/stream/{id}` → 工具结果回灌 LLM（第二轮）→
+模型用一句话播报「正在播放…」→ 设备从后台拉流播放。设备只访问局域网后台，不碰外网。
 
-**换源**：替换 `poc-music-source/my-source.js`（你的私有源脚本）并重启音源服务，Go 后台零改动。
+**音源实现**：`music-source/server.mjs` 直接对接网易云官方接口（搜索 `api/search/get/web`、
+直链 `song/media/outer/url`），无第三方中转、无 npm 依赖。
+- 搜索后会并发探测前 5 首是否可播，把可播的排前面（版权受限原版会 302 到 /404，自动降级到同名可播版本）
+- 串行 + 退避重试，HTTP 请求走内部队列，避免被上游限流
+- 换源只需改 server.mjs 里的 `upstream()`，Go 后台零改动
 
-**设备侧**：喇叭放音乐需烧录 `xiaozhi-esp32-music-player` 音乐固件（PSRAM ≥ 8MB）；
-M1/M2 的对话用现有官方固件即可。烧录工具见上层目录 `tools/music-firmware-flasher.html`。
+**设备侧（关键）**：喇叭放音乐必须烧录 `xiaozhi-esp32-music-player` 音乐固件（PSRAM ≥ 8MB）。
+本后台下发的 `play_url` 帧是对齐该固件的 mcp 工具调用；**普通固件（如 2.6.0）不认识这个帧，
+会正常聊天但放不出音乐**。M1/M2 的对话用现有官方固件即可。
+烧录工具见上层目录 `tools/music-firmware-flasher.html`。
 
-⚠️ 音源脚本的上游接口偶发不稳定（525/超时），生产建议做多音源降级 + 本地曲库兜底。
+**自测**：`python test/e2e_music_sim.py` 模拟设备点歌，校验 ASR→LLM→工具→play_url→拉流全链路。
 
 ### 5. 对话记录
 
