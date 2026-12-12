@@ -22,6 +22,7 @@ import (
 	"github.com/local/xiaozhi-server/internal/pipeline"
 	"github.com/local/xiaozhi-server/internal/protocol"
 	"github.com/local/xiaozhi-server/internal/tool"
+	"github.com/local/xiaozhi-server/internal/weather"
 	"github.com/local/xiaozhi-server/internal/web"
 )
 
@@ -88,10 +89,34 @@ func main() {
 
 	// ---------- S3：注册工具（配置 enabled 控制） ----------
 	tools := tool.NewRegistry()
+	// 天气 provider 构造失败不致命（如尚未申请和风 Key）：记日志并跳过注册，
+	// 其余工具照常工作，后台「天气配置」页可随时修好后热更新。
+	wcfg := weather.Config{
+		Provider: cfg.Weather.Provider, APIHost: cfg.Weather.APIHost,
+		APIKey: cfg.Weather.APIKey, APIKeyEnv: cfg.Weather.APIKeyEnv,
+		Auth: cfg.Weather.Auth, KeyID: cfg.Weather.KeyID,
+		DeveloperID: cfg.Weather.DeveloperID, ProjectID: cfg.Weather.ProjectID,
+		PrivateKey: cfg.Weather.PrivateKey, DefaultCity: cfg.Weather.DefaultCity,
+		Timezone: cfg.Weather.Timezone,
+	}
+	var weatherProvider weather.WeatherProvider
+	if wp, e := weather.New(wcfg); e == nil {
+		weatherProvider = wp
+	} else {
+		log.Printf("天气 provider 未就绪（%v）；get_weather 暂不注册，可在后台配置后热更新", e)
+	}
+	weatherHolder := tool.NewProviderHolder(weatherProvider)
+	ipLocator := weather.NewIPLocator(cfg.Weather.DefaultCity)
 	for _, name := range cfg.Tools.Enabled {
 		switch name {
 		case "music_play":
 			_ = tools.Register(tool.NewMusicTool(musicClient, musicStore, cfg.Music.PlayBaseURL))
+		case "get_time":
+			_ = tools.Register(tool.NewTimeTool(cfg.Weather.Timezone))
+		case "get_weather":
+			// 始终注册：provider 未就绪时工具内部返回友好提示，后台配好后
+			// holder.Swap 立即生效，无需重启（否则先启动后配置会导致工具永远缺席）。
+			_ = tools.Register(tool.NewWeatherToolAlways(weatherHolder, ipLocator))
 		default:
 			log.Printf("未知工具 %s，已跳过", name)
 		}
@@ -140,7 +165,8 @@ func main() {
 
 	// 管理 API（真实运行时数据）
 	adminAPI := admin.New(caps, tools, devices, cfg, *cfgPath, "M1/M2").
-		SetHistory(histStore).SetMusic(musicClient, musicStore).SetLogBuffer(logBuf)
+		SetHistory(histStore).SetMusic(musicClient, musicStore).SetLogBuffer(logBuf).
+		SetWeather(weatherHolder, ipLocator, wcfg)
 	adminAPI.Register(mux)
 
 	// 健康检查

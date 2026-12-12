@@ -31,7 +31,8 @@ capabilities:
     url: "http://127.0.0.1:8002/tts"
 
 tools:
-  enabled: ["music_play"]   # M3 启用音乐点播；知识库以后加 knowledge_query
+  # M4: get_time 报时（本地零依赖）；get_weather 天气（需配置下方 weather 段）
+  enabled: ["music_play", "get_time", "get_weather"]
 
 session:
   memory_turns: 10
@@ -53,3 +54,19 @@ music:
   play_base_url: ""   # 留空自动探测局域网 IP（设备拉流用，不能是 127.0.0.1）
   quality: "128k"          # 128k / 320k / flac
   cache_ttl_min: 30        # 播放直链缓存有效期
+
+weather:
+  # M4 天气（可插拔）。当前实现 qweather=和风天气。
+  # 密钥不入库：在管理台「天气配置」页填写，或设 QWEATHER_API_KEY 环境变量。
+  provider: qweather
+  api_host: ""              # 和风独立 API Host，形如 abc123.qweatherapi.com（旧 devapi.qweather.com 已停用）
+  api_key: ""               # 管理台填写，留空则读下方 api_key_env
+  api_key_env: QWEATHER_API_KEY
+  auth: key                 # key（推荐先用这个）| jwt
+  # JWT 认证才需要以下四项（私钥同样在管理台填，不入库）：
+  key_id: ""
+  developer_id: ""
+  project_id: ""
+  private_key: ""
+  default_city: "北京"      # IP 定位失败时的兜底城市
+  timezone: "Asia/Shanghai" # 报时工具时区

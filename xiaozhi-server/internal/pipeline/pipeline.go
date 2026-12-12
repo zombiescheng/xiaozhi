@@ -394,6 +394,10 @@ func (p *Pipeline) Run(parent context.Context, sess *session.Context, audioIn []
 		return err
 	}
 
+	// 耗时统计：贯穿整轮，结束时汇总成一行日志（显示在管理台运行日志页）。
+	tm := newRunTiming(sess.SessionID)
+	defer tm.summary()
+
 	// 每轮独立 ctx，供 abort 取消
 	ctx, cancel := context.WithCancel(parent)
 	p.state.mu.Lock()
@@ -412,6 +416,9 @@ func (p *Pipeline) Run(parent context.Context, sess *session.Context, audioIn []
 	// M3：对话记录 defer 在 cancel defer 之后注册 → LIFO 先执行，
 	// 此时 ctx.Err() 尚未被上面的 cancel() 污染，能准确判断是否被打断。
 	defer func() {
+		if ctx.Err() != nil {
+			tm.setFlag("被打断")
+		}
 		if p.history == nil || userText == "" {
 			return
 		}
@@ -452,17 +459,24 @@ func (p *Pipeline) Run(parent context.Context, sess *session.Context, audioIn []
 	}()
 
 	// 1. ASR：上行 Opus → PCM → 文字（codec 为 noop 时透传）
+	t := time.Now()
 	pcm, err := p.codec.DecodeToPCM(ctx, audioIn)
 	if err != nil {
 		return fmt.Errorf("音频解码: %w", err)
 	}
+	tm.setDecode(time.Since(t))
+
+	t = time.Now()
 	text, err := asr.Transcribe(ctx, pcm, 16000)
 	if err != nil {
 		return fmt.Errorf("语音识别: %w", err)
 	}
+	tm.setASR(time.Since(t))
+	tm.stage("ASR", fmt.Sprintf("解码 %dms 识别 %dms：%q", tm.decodeMS, tm.asrMS, text))
 	// 回声/底噪的 ASR 结果常是「。」「，」这类纯标点。即使漏过 VAD 门控，
 	// 也不能让它触发 LLM→TTS，否则设备就“自己跟自己说话”。
 	if text == "" || !hasSpeakable(text) {
+		tm.setFlag("识别为空")
 		log.Printf("[pipeline] 会话 %s 识别为空/纯标点(%q)，跳过", sess.SessionID, text)
 		return nil
 	}
@@ -470,6 +484,7 @@ func (p *Pipeline) Run(parent context.Context, sess *session.Context, audioIn []
 	// 我们刚说过的话的残片。命中就丢弃（不显示字幕、不进 LLM/TTS），
 	// 避免“自己跟自己说话”。
 	if p.looksLikeEcho(sess, text) {
+		tm.setFlag("判为回声")
 		log.Printf("[pipeline] 会话 %s 判为回声（与上一句回复高度重合），丢弃：%s", sess.SessionID, text)
 		return nil
 	}
@@ -482,8 +497,10 @@ func (p *Pipeline) Run(parent context.Context, sess *session.Context, audioIn []
 	speakerID, _ = sess.GetSpeaker()
 
 	// 3. 构造 LLM 请求：system prompt（含 speaker_id 分支）+ 历史 + 工具列表
+	t = time.Now()
 	messages := buildMessages(sess, text, speakerID)
 	toolSpecs := p.tools.Specs()
+	tm.setBuild(time.Since(t))
 
 	// 4. TTS 流水线：LLM 边出字边分句 → 后台串行合成 → 音频队列按序下发。
 	//
@@ -537,12 +554,23 @@ func (p *Pipeline) Run(parent context.Context, sess *session.Context, audioIn []
 			if ctx.Err() != nil {
 				return
 			}
+			// 首句：记录「入队 → 拿到第一帧」延迟（用户感知最敏感的首响）。
+			synthStart := time.Now()
+			firstFrame := true
 			audioStream, err := tts.Synthesize(ctx, text)
 			if err != nil {
 				log.Printf("[pipeline] TTS 失败: %v", err)
 				continue
 			}
 			for opus := range audioStream {
+				if firstFrame {
+					firstFrame = false
+					tm.addTTSSynth(time.Since(synthStart)) // 合成耗时到首帧
+					if enqueuedAt := tm.firstEnqueueAt(); !enqueuedAt.IsZero() {
+						tm.setTTSFirst(time.Since(enqueuedAt))
+					}
+				}
+				tm.addChunk()
 				select {
 				case audioCh <- opus:
 				case <-ctx.Done():
@@ -561,6 +589,8 @@ func (p *Pipeline) Run(parent context.Context, sess *session.Context, audioIn []
 	sendWG.Add(1)
 	go func() {
 		defer sendWG.Done()
+		sendStart := time.Now()
+		defer tm.setSend(time.Since(sendStart))
 		for opus := range audioCh {
 			if ctx.Err() != nil {
 				continue // 已打断：排空队列即可，避免阻塞 synth worker
@@ -580,6 +610,7 @@ func (p *Pipeline) Run(parent context.Context, sess *session.Context, audioIn []
 		if text == "" || !hasSpeakable(text) {
 			return
 		}
+		tm.markFirstEnqueue()
 		if !ttsStarted {
 			_ = p.sender.SendText(newTTSFrame(sess.SessionID, "start", ""))
 			ttsStarted = true
@@ -611,6 +642,7 @@ func (p *Pipeline) Run(parent context.Context, sess *session.Context, audioIn []
 		if round > 0 {
 			req.Tools = nil
 		}
+		llmStart := time.Now()
 		stream, err := llm.Chat(ctx, req)
 		if err != nil {
 			if round == 0 {
@@ -622,9 +654,13 @@ func (p *Pipeline) Run(parent context.Context, sess *session.Context, audioIn []
 
 		var calls []capability.ToolCall
 		var roundText strings.Builder
+		var firstChunkAt time.Time
 		for chunk := range stream {
 			if ctx.Err() != nil {
 				break
+			}
+			if firstChunkAt.IsZero() {
+				firstChunkAt = time.Now()
 			}
 			if chunk.ToolCall != nil {
 				calls = append(calls, *chunk.ToolCall)
@@ -659,6 +695,16 @@ func (p *Pipeline) Run(parent context.Context, sess *session.Context, audioIn []
 		}
 		flush()
 
+		// 本轮 LLM 耗时拆解：首字（发起→首 chunk）、流式（首 chunk→流结束）、总计。
+		rt := turnTiming{totalMS: time.Since(llmStart).Milliseconds(), chars: utf8.RuneCountInString(roundText.String())}
+		if !firstChunkAt.IsZero() {
+			rt.connectMS = firstChunkAt.Sub(llmStart).Milliseconds()
+			rt.streamMS = time.Since(firstChunkAt).Milliseconds()
+		}
+		tm.addTurn(rt)
+		tm.stage(fmt.Sprintf("LLM%d", round+1),
+			fmt.Sprintf("首字 %dms 流式 %dms 共 %dms / %d字", rt.connectMS, rt.streamMS, rt.totalMS, rt.chars))
+
 		if len(calls) == 0 {
 			break
 		}
@@ -675,7 +721,9 @@ func (p *Pipeline) Run(parent context.Context, sess *session.Context, audioIn []
 			argsJSON, _ := json.Marshal(call.Arguments)
 			callRec := history.ToolCallRecord{Name: call.Name, Args: string(argsJSON)}
 			var content string
+			toolStart := time.Now()
 			res, callErr := p.tools.Call(ctx, call.Name, call.Arguments, sess)
+			tm.addTool(call.Name, time.Since(toolStart))
 			if callErr != nil {
 				log.Printf("[pipeline] 工具 %s 调用失败: %v", call.Name, callErr)
 				callRec.Error = callErr.Error()
@@ -765,6 +813,7 @@ func (p *Pipeline) Run(parent context.Context, sess *session.Context, audioIn []
 
 	close(audioCh) // 全部音频（播报 + 音乐）入队完毕
 	sendWG.Wait()  // 等所有音频帧按 60ms 节奏发完
+	tm.stage("下发", fmt.Sprintf("%d 帧 / 耗时 %dms", tm.ttsChunks, tm.sendMS))
 	if assistantText != "" {
 		sess.AddMessage("assistant", assistantText)
 	}

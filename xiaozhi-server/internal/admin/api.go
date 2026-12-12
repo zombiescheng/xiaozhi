@@ -15,22 +15,26 @@ import (
 	"github.com/local/xiaozhi-server/internal/music"
 	"github.com/local/xiaozhi-server/internal/protocol"
 	"github.com/local/xiaozhi-server/internal/tool"
+	"github.com/local/xiaozhi-server/internal/weather"
 )
 
 // Server 管理 API 服务。
 type Server struct {
-	caps        *capability.Registry
-	tools       *tool.Registry
-	devices     *protocol.DeviceRegistry
-	cfg         *config.Config
-	cfgPath     string
-	history     *history.Store // M3: 对话记录
-	musicClient *music.Client  // M3: 音源服务客户端
-	musicStore  *music.Store   // M3: 播放缓存
-	logBuf      *LogBuffer     // 运行日志环形缓冲（管理台实时查看）
-	mu          sync.RWMutex   // 保护热更新时对 cfg 的读写
-	startedAt   time.Time
-	phase       string
+	caps           *capability.Registry
+	tools          *tool.Registry
+	devices        *protocol.DeviceRegistry
+	cfg            *config.Config
+	cfgPath        string
+	history        *history.Store       // M3: 对话记录
+	musicClient    *music.Client        // M3: 音源服务客户端
+	musicStore     *music.Store         // M3: 播放缓存
+	logBuf         *LogBuffer           // 运行日志环形缓冲（管理台实时查看）
+	weatherHolder  *tool.ProviderHolder // M4: 天气 provider（可热替换）
+	weatherLocator *weather.IPLocator   // M4: IP 定位器
+	weatherCfg     weather.Config       // M4: 当前天气配置（含真实密钥）
+	mu             sync.RWMutex         // 保护热更新时对 cfg 的读写
+	startedAt      time.Time
+	phase          string
 }
 
 // SetLogBuffer 注入日志缓冲。
@@ -73,6 +77,8 @@ func (s *Server) Register(mux *http.ServeMux) {
 	mux.HandleFunc("/api/admin/config", s.configInfo)
 	mux.HandleFunc("/api/admin/llm", s.llm)
 	mux.HandleFunc("/api/admin/llm/test", s.llmTest)
+	mux.HandleFunc("/api/admin/weather", s.weather)
+	mux.HandleFunc("/api/admin/weather/test", s.weatherTest)
 	mux.HandleFunc("/api/admin/history", s.historyList)
 	mux.HandleFunc("/api/admin/history/stats", s.historyStats)
 	mux.HandleFunc("/api/admin/history/devices", s.historyDevices)

@@ -62,14 +62,30 @@ func LocalIPv4() string {
 
 // Config 顶层配置，字段与 configs/config.yaml 一一对应。
 type Config struct {
-	Server       ServerConfig       `yaml:"server"`
-	Protocol     ProtocolConfig     `yaml:"protocol"`
-	Capabilities CapabilityConfig   `yaml:"capabilities"`
-	Tools        ToolsConfig        `yaml:"tools"`
-	Session      SessionConfig      `yaml:"session"`
-	Audio        AudioConfig        `yaml:"audio"`
-	History      HistoryConfig      `yaml:"history"`
-	Music        MusicConfig        `yaml:"music"`
+	Server       ServerConfig     `yaml:"server"`
+	Protocol     ProtocolConfig   `yaml:"protocol"`
+	Capabilities CapabilityConfig `yaml:"capabilities"`
+	Tools        ToolsConfig      `yaml:"tools"`
+	Session      SessionConfig    `yaml:"session"`
+	Audio        AudioConfig      `yaml:"audio"`
+	History      HistoryConfig    `yaml:"history"`
+	Music        MusicConfig      `yaml:"music"`
+	Weather      WeatherConfig    `yaml:"weather"`
+}
+
+// WeatherConfig 天气数据源配置（M4，可插拔 provider）。
+type WeatherConfig struct {
+	Provider    string `yaml:"provider"`     // qweather
+	APIHost     string `yaml:"api_host"`     // 和风独立 API Host，形如 abc123.qweatherapi.com
+	APIKey      string `yaml:"api_key"`      // 管理台保存的 key（优先于环境变量）
+	APIKeyEnv   string `yaml:"api_key_env"`  // key 所在环境变量名
+	Auth        string `yaml:"auth"`         // key | jwt
+	KeyID       string `yaml:"key_id"`       // JWT 凭据 ID
+	DeveloperID string `yaml:"developer_id"` // JWT 开发者 ID
+	ProjectID   string `yaml:"project_id"`   // JWT 项目 ID
+	PrivateKey  string `yaml:"private_key"`  // JWT Ed25519 私钥（敏感，脱敏展示）
+	DefaultCity string `yaml:"default_city"` // IP 定位失败兜底城市
+	Timezone    string `yaml:"timezone"`     // 报时工具时区，默认 Asia/Shanghai
 }
 
 // ServerConfig HTTP/WS 监听与下发给设备的地址。
@@ -272,4 +288,53 @@ func setScalar(m *yaml.Node, key, val string) {
 		&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: key},
 		&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: val},
 	)
+}
+
+// UpdateWeather 只更新 config.yaml 中 weather 段的字段，保留其它内容与注释。
+// 敏感字段（api_key / private_key）传空串表示「沿用原值」，不会被清空——
+// 这样后台脱敏回显后保存也不会误删密钥。
+func UpdateWeather(path string, w WeatherConfig) error {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return fmt.Errorf("读取配置 %s: %w", path, err)
+	}
+	var doc yaml.Node
+	if err := yaml.Unmarshal(b, &doc); err != nil {
+		return fmt.Errorf("解析配置 %s: %w", path, err)
+	}
+	if len(doc.Content) == 0 {
+		return fmt.Errorf("配置 %s 为空", path)
+	}
+	root := doc.Content[0]
+	weatherNode := mapChild(root, "weather")
+	if weatherNode == nil {
+		weatherNode = &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
+		root.Content = append(root.Content,
+			&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "weather"}, weatherNode)
+	}
+	fields := []struct{ key, val string }{
+		{"provider", w.Provider},
+		{"api_host", w.APIHost},
+		{"api_key", w.APIKey},
+		{"api_key_env", w.APIKeyEnv},
+		{"auth", w.Auth},
+		{"key_id", w.KeyID},
+		{"developer_id", w.DeveloperID},
+		{"project_id", w.ProjectID},
+		{"private_key", w.PrivateKey},
+		{"default_city", w.DefaultCity},
+		{"timezone", w.Timezone},
+	}
+	for _, f := range fields {
+		// 敏感字段留空 = 沿用旧值，避免脱敏回显覆盖真实密钥
+		if (f.key == "api_key" || f.key == "private_key") && f.val == "" {
+			continue
+		}
+		setScalar(weatherNode, f.key, f.val)
+	}
+	out, err := yaml.Marshal(&doc)
+	if err != nil {
+		return fmt.Errorf("序列化配置: %w", err)
+	}
+	return os.WriteFile(path, out, 0644)
 }

@@ -1,7 +1,9 @@
 module github.com/local/xiaozhi-server
 
-go 1.23
+go 1.23.0
 
 require gopkg.in/yaml.v3 v3.0.1
 
 require github.com/gorilla/websocket v1.5.3
+
+require golang.org/x/text v0.23.0 // indirect

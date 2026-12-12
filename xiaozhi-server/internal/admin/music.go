@@ -17,14 +17,14 @@ func (s *Server) musicStatus(w http.ResponseWriter, r *http.Request) {
 	h, err := s.musicClient.Health(ctx)
 	online := err == nil && h["ok"] == true
 	writeJSON(w, map[string]any{
-		"configured":  true,
-		"online":      online,
-		"health":      h,
-		"error":       errString(err),
-		"cache_count": s.musicStore.Count(),
-		"source_url":  s.cfg.Music.SourceURL,
-		"quality":     s.cfg.Music.Quality,
-		"play_base":   s.cfg.Music.PlayBaseURL,
+		"configured":   true,
+		"online":       online,
+		"health":       h,
+		"error":        errString(err),
+		"cache_count":  s.musicStore.Count(),
+		"source_url":   s.cfg.Music.SourceURL,
+		"quality":      s.cfg.Music.Quality,
+		"play_base":    s.cfg.Music.PlayBaseURL,
 		"tool_enabled": contains(s.cfg.Tools.Enabled, "music_play"),
 	})
 }

@@ -220,10 +220,10 @@ func TestLooksLikeEcho(t *testing.T) {
 		text string
 		echo bool
 	}{
-		{"能帮你播放想听的歌", true},   // 回复的尾句（典型回声残片）
+		{"能帮你播放想听的歌", true},  // 回复的尾句（典型回声残片）
 		{"可以陪你聊天回答问题", true}, // 中间片段
-		{"今天天气怎么样", false},    // 新问题
-		{"你是谁", false},          // 短句不参与判断
+		{"今天天气怎么样", false},   // 新问题
+		{"你是谁", false},       // 短句不参与判断
 	}
 	for _, c := range cases {
 		if got := p.looksLikeEcho(sess, c.text); got != c.echo {

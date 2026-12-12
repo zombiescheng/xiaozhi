@@ -54,6 +54,7 @@ function fmtUptime(s) {
 
 // 按关键事件着色，方便一眼定位设备报到与 VAD 判停。
 function lineClass(line) {
+  if (/\[耗时\]/.test(line)) return 'cost'
   if (/\[http\]|\[ota\]|\[ws\]/.test(line)) return 'evt'
   if (/\[vad\]/.test(line)) return 'vad'
   if (/STT|stt/.test(line)) return 'stt'
@@ -85,7 +86,7 @@ onUnmounted(() => {
 
     <div class="note" style="margin-top:0">
       设备报到看 <b>[http] POST /xiaozhi/ota/</b>；唤醒判停看 <b>[vad] 判停</b>；识别与回复看
-      <b>STT / TTS</b>。每 1.5 秒自动刷新。
+      <b>STT / TTS</b>。每轮对话的阶段耗时看 <b>[耗时]</b>（末行「本轮汇总」一眼看全瓶颈）。每 1.5 秒自动刷新。
     </div>
 
     <div class="tools">
@@ -135,6 +136,7 @@ onUnmounted(() => {
 .ln { color: #484f58; width: 38px; flex: 0 0 38px; user-select: none; }
 .txt { flex: 1; }
 .line.evt .txt { color: #58a6ff; }
+.line.cost .txt { color: #7ee787; font-weight: 600; }
 .line.vad .txt { color: #d29922; font-weight: 600; }
 .line.stt .txt { color: #bc8cff; }
 .line.tts .txt { color: #3fb950; }

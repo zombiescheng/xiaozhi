@@ -25,7 +25,8 @@ capabilities:
         url: "http://127.0.0.1:8002/tts"
         voice: "zh-CN-XiaoxiaoNeural"
 tools:
-    enabled: ["music_play"]
+    # 自检：报时可立刻验证；天气需配 weather.api_host + key 才会注册
+    enabled: ["music_play", "get_time", "get_weather"]
 session:
     memory_turns: 10
 audio:
@@ -35,6 +36,18 @@ history:
     max_records: 1000
 music:
     source_url: "http://127.0.0.1:8010"
-    play_base_url: ""   # 留空自动探测局域网 IP（设备拉流用，不能是 127.0.0.1）
+    play_base_url: "" # 留空自动探测局域网 IP（设备拉流用，不能是 127.0.0.1）
     quality: "128k"
     cache_ttl_min: 30
+weather:
+    provider: qweather
+    api_host: my2k5rcqam.re.qweatherapi.com # 申请后填和风独立 API Host
+    api_key: ""               # 密钥放 .env 的 QWEATHER_API_KEY，不入库
+    api_key_env: QWEATHER_API_KEY
+    auth: key
+    key_id: ""
+    developer_id: ""
+    project_id: ""
+    private_key: ""
+    default_city: 深圳
+    timezone: Asia/Shanghai

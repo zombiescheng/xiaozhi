@@ -1,0 +1,244 @@
+package admin
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/local/xiaozhi-server/internal/config"
+	"github.com/local/xiaozhi-server/internal/tool"
+	"github.com/local/xiaozhi-server/internal/weather"
+)
+
+// SetWeather 注入天气配置所需依赖（provider 持有者 / IP 定位器 / 当前配置快照）。
+func (s *Server) SetWeather(holder *tool.ProviderHolder, locator *weather.IPLocator, cfg weather.Config) *Server {
+	s.weatherHolder = holder
+	s.weatherLocator = locator
+	s.weatherCfg = cfg
+	return s
+}
+
+type weatherView struct {
+	Provider      string `json:"provider"`
+	APIHost       string `json:"api_host"`
+	APIKeyEnv     string `json:"api_key_env"`
+	APIKey        string `json:"api_key"`
+	APIKeySet     bool   `json:"api_key_set"`
+	Auth          string `json:"auth"`
+	KeyID         string `json:"key_id"`
+	DeveloperID   string `json:"developer_id"`
+	ProjectID     string `json:"project_id"`
+	PrivateKey    string `json:"private_key"`
+	PrivateKeySet bool   `json:"private_key_set"`
+	DefaultCity   string `json:"default_city"`
+	Timezone      string `json:"timezone"`
+	Running       bool   `json:"running"`
+	DetectedCity  string `json:"detected_city,omitempty"`
+}
+
+type weatherSaveReq struct {
+	Provider    string `json:"provider"`
+	APIHost     string `json:"api_host"`
+	APIKey      string `json:"api_key"` // 留空沿用旧值
+	APIKeyEnv   string `json:"api_key_env"`
+	Auth        string `json:"auth"`
+	KeyID       string `json:"key_id"`
+	DeveloperID string `json:"developer_id"`
+	ProjectID   string `json:"project_id"`
+	PrivateKey  string `json:"private_key"` // 留空沿用旧值
+	DefaultCity string `json:"default_city"`
+	Timezone    string `json:"timezone"`
+}
+
+// effectiveWeatherCfg 返回当前内存中的天气配置（带真实密钥，仅供内部构造 provider）。
+func (s *Server) effectiveWeatherCfg() weather.Config {
+	c := s.weatherCfg
+	if c.APIKey == "" && c.APIKeyEnv != "" {
+		c.APIKey = os.Getenv(c.APIKeyEnv)
+	}
+	return c
+}
+
+// weather 分发 GET（读配置）/ POST（保存并热更新）/ DELETE（清空密钥）。
+func (s *Server) weather(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		s.weatherGet(w, r)
+	case http.MethodPost:
+		s.weatherSave(w, r)
+	default:
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	}
+}
+
+func (s *Server) weatherGet(w http.ResponseWriter, r *http.Request) {
+	s.mu.RLock()
+	cfg := s.weatherCfg
+	running := s.weatherHolder != nil && s.weatherHolder.Get() != nil
+	s.mu.RUnlock()
+	key := cfg.APIKey
+	if key == "" && cfg.APIKeyEnv != "" {
+		key = os.Getenv(cfg.APIKeyEnv)
+	}
+	view := weatherView{
+		Provider: cfg.Provider, APIHost: cfg.APIHost, APIKeyEnv: cfg.APIKeyEnv,
+		APIKey: maskKey(key), APIKeySet: key != "", Auth: cfg.Auth,
+		KeyID: cfg.KeyID, DeveloperID: cfg.DeveloperID, ProjectID: cfg.ProjectID,
+		PrivateKey: maskKey(cfg.PrivateKey), PrivateKeySet: cfg.PrivateKey != "",
+		DefaultCity: cfg.DefaultCity, Timezone: cfg.Timezone, Running: running,
+	}
+	if s.weatherLocator != nil {
+		ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
+		defer cancel()
+		if loc, err := s.weatherLocator.Locate(ctx); err == nil && validCityName(loc.Name) {
+			view.DetectedCity = loc.Name
+		}
+	}
+	writeJSON(w, view)
+}
+
+func (s *Server) weatherSave(w http.ResponseWriter, r *http.Request) {
+	var req weatherSaveReq
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, map[string]any{"ok": false, "error": "请求格式错误: " + err.Error()})
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	cur := s.weatherCfg
+	next := cur
+	next.Provider = firstNonEmpty(req.Provider, cur.Provider)
+	next.APIHost = firstNonEmpty(req.APIHost, cur.APIHost)
+	next.APIKeyEnv = firstNonEmpty(req.APIKeyEnv, cur.APIKeyEnv)
+	next.Auth = firstNonEmpty(req.Auth, cur.Auth)
+	next.KeyID = firstNonEmpty(req.KeyID, cur.KeyID)
+	next.DeveloperID = firstNonEmpty(req.DeveloperID, cur.DeveloperID)
+	next.ProjectID = firstNonEmpty(req.ProjectID, cur.ProjectID)
+	next.DefaultCity = firstNonEmpty(req.DefaultCity, cur.DefaultCity)
+	next.Timezone = firstNonEmpty(req.Timezone, cur.Timezone)
+	if req.APIKey != "" {
+		next.APIKey = strings.TrimSpace(req.APIKey)
+	}
+	if req.PrivateKey != "" {
+		next.PrivateKey = strings.TrimSpace(req.PrivateKey)
+	}
+	if next.Auth == "" {
+		next.Auth = "key"
+	}
+	if next.Provider == "" {
+		next.Provider = "qweather"
+	}
+
+	// 先用新配置构造 provider，失败则不动运行中实例（与 llmSave 同策略）。
+	p, err := weather.New(next)
+	if err != nil {
+		writeJSON(w, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+
+	// 落盘时敏感字段留空会沿用旧值，避免脱敏回显覆盖真实密钥。
+	saved := config.WeatherConfig{
+		Provider: next.Provider, APIHost: next.APIHost, APIKey: req.APIKey,
+		APIKeyEnv: next.APIKeyEnv, Auth: next.Auth, KeyID: next.KeyID,
+		DeveloperID: next.DeveloperID, ProjectID: next.ProjectID,
+		PrivateKey: req.PrivateKey, DefaultCity: next.DefaultCity, Timezone: next.Timezone,
+	}
+	if err := config.UpdateWeather(s.cfgPath, saved); err != nil {
+		writeJSON(w, map[string]any{"ok": false, "error": "保存配置失败: " + err.Error()})
+		return
+	}
+	if s.weatherHolder != nil {
+		s.weatherHolder.Swap(p)
+	}
+	s.weatherCfg = next
+	writeJSON(w, map[string]any{
+		"ok": true, "message": "已保存并立即生效（无需重启）",
+		"running": true, "api_key": maskKey(next.EffectiveKey()),
+	})
+}
+
+// weatherTest 用当前（或请求临时）配置真实查询一次，验证凭据与连通性。
+func (s *Server) weatherTest(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		City string `json:"city"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&req)
+	city := strings.TrimSpace(req.City)
+	if city == "" {
+		city = s.weatherCfg.DefaultCity
+	}
+	if city == "" {
+		city = "北京"
+	}
+
+	p := weather.WeatherProvider(nil)
+	if s.weatherHolder != nil {
+		p = s.weatherHolder.Get()
+	}
+	if p == nil {
+		writeJSON(w, map[string]any{"ok": false, "error": "天气 provider 未就绪，请先在上方保存配置"})
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
+	defer cancel()
+
+	locs, err := p.Search(ctx, city)
+	if err != nil {
+		writeJSON(w, map[string]any{"ok": false, "error": friendlyWeatherErr(err)})
+		return
+	}
+	report, err := p.Query(ctx, locs[0], false)
+	if err != nil {
+		writeJSON(w, map[string]any{"ok": false, "error": friendlyWeatherErr(err)})
+		return
+	}
+	writeJSON(w, map[string]any{
+		"ok": true, "provider": report.Provider, "city": report.Location.Name,
+		"text": report.Current.Text, "temp": report.Current.Temp,
+		"feels_like": report.Current.FeelsLike, "humidity": report.Current.Humidity,
+	})
+}
+
+func friendlyWeatherErr(err error) string {
+	msg := err.Error()
+	switch {
+	case strings.Contains(msg, "api_host"):
+		return "未配置 API Host。请在和风控制台「设置」页复制形如 abc123.qweatherapi.com 的地址填入"
+	case strings.Contains(msg, "api_key"):
+		return "API Key 未配置或无效，请在和风控制台创建凭据后填入"
+	case strings.Contains(msg, "401"), strings.Contains(msg, "403"):
+		return "认证失败（401/403）：检查 API Host 与 Key 是否匹配，JWT 还需核对 kid/iss/sub"
+	case strings.Contains(msg, "业务码 404"), strings.Contains(msg, "no such location"), strings.Contains(msg, "400"):
+		return "城市名无法识别：请填标准中文城市名（如「深圳」「北京」）或经纬度；若用了自动定位，可能是定位结果异常，请手动指定城市再试"
+	case strings.Contains(msg, "timeout"), strings.Contains(msg, "context deadline"):
+		return "请求超时，检查网络或 API Host 是否可达"
+	default:
+		return fmt.Sprintf("查询失败：%s", msg)
+	}
+}
+
+// validCityName 过滤含乱码替换符的定位结果，避免把「����」当城市名传给和风。
+func validCityName(name string) bool {
+	if strings.TrimSpace(name) == "" {
+		return false
+	}
+	return !strings.ContainsRune(name, '\ufffd')
+}
+
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v)
+		}
+	}
+	return ""
+}

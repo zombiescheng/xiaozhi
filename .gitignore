@@ -16,9 +16,11 @@ xiaozhi-server/logs/
 *.jsonl
 *.log
 
-# Python 缓存
+# Python 缓存与虚拟环境（.venv 约 376MB，不入库）
 __pycache__/
 *.pyc
+.venv/
+venv/
 
 # 本地密钥/环境变量（.env.example 是可提交的模板）
 .env
