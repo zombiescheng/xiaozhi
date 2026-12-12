@@ -63,8 +63,8 @@ type TrendPoint struct {
 	UserText string `json:"user_text"`
 	Total    int64  `json:"total"`
 	ASR      int64  `json:"asr"`
-	LLM      int64  `json:"llm_first"`
-	TTS      int64  `json:"tts_synth"`
+	LLM      int64  `json:"llm"`       // LLM 首字（与前端图表字段一致）
+	TTS      int64  `json:"tts"`       // TTS 合成累计（与前端图表字段一致）
 	Send     int64  `json:"send"`
 	Flag     string `json:"flag,omitempty"`
 	Devices  string `json:"device,omitempty"`
@@ -148,48 +148,51 @@ func (s *Store) Performance(scope string) PerformanceResult {
 			interrupted++
 		}
 		t := rec.Timing
+		point := TrendPoint{
+			Time:     rec.Time.Format("01-02 15:04:05"),
+			ID:       rec.ID,
+			UserText: truncate(rec.UserText, 18),
+			Total:    rec.LatencyMS,
+			Devices:  rec.DeviceID,
+		}
 		if t == nil {
-			// 旧记录：只有总耗时，仍纳入 total 统计（注明样本来源不同）
+			// 旧记录：只有总耗时，仍纳入 total 统计与趋势图；分段字段留 0 并在图上标注。
 			if rec.LatencyMS > 0 {
 				vals[StageTotal] = append(vals[StageTotal], rec.LatencyMS)
 			}
-			continue
-		}
-		r.TimingCount++
-		vals[StageTotal] = append(vals[StageTotal], t.TotalMS)
-		vals[StageDecode] = append(vals[StageDecode], t.DecodeMS)
-		vals[StageASR] = append(vals[StageASR], t.ASRMS)
-		vals[StageBuild] = append(vals[StageBuild], t.BuildMS)
-		vals[StageLLMFirst] = append(vals[StageLLMFirst], t.LLMFirstMS)
-		vals[StageLLMTotal] = append(vals[StageLLMTotal], t.LLMTotalMS)
-		vals[StageTool] = append(vals[StageTool], t.ToolMS)
-		vals[StageTTSFirst] = append(vals[StageTTSFirst], t.TTSFirstMS)
-		vals[StageTTSSynth] = append(vals[StageTTSSynth], t.TTSSynthMS)
-		vals[StageSend] = append(vals[StageSend], t.SendMS)
-		vals[StageFirstRsp] = append(vals[StageFirstRsp], t.FirstResponseMS)
+			point.Flag = "旧记录·仅总耗时"
+		} else {
+			r.TimingCount++
+			vals[StageTotal] = append(vals[StageTotal], t.TotalMS)
+			vals[StageDecode] = append(vals[StageDecode], t.DecodeMS)
+			vals[StageASR] = append(vals[StageASR], t.ASRMS)
+			vals[StageBuild] = append(vals[StageBuild], t.BuildMS)
+			vals[StageLLMFirst] = append(vals[StageLLMFirst], t.LLMFirstMS)
+			vals[StageLLMTotal] = append(vals[StageLLMTotal], t.LLMTotalMS)
+			vals[StageTool] = append(vals[StageTool], t.ToolMS)
+			vals[StageTTSFirst] = append(vals[StageTTSFirst], t.TTSFirstMS)
+			vals[StageTTSSynth] = append(vals[StageTTSSynth], t.TTSSynthMS)
+			vals[StageSend] = append(vals[StageSend], t.SendMS)
+			vals[StageFirstRsp] = append(vals[StageFirstRsp], t.FirstResponseMS)
 
-		turnsSum += int64(len(t.Turns))
-		sentSum += int64(t.TTSSentences)
-		chunkSum += int64(t.TTSChunks)
-		charSum += int64(t.LLMChars)
-		for _, tl := range t.Tools {
-			toolVals[tl.Name] = append(toolVals[tl.Name], tl.MS)
+			turnsSum += int64(len(t.Turns))
+			sentSum += int64(t.TTSSentences)
+			chunkSum += int64(t.TTSChunks)
+			charSum += int64(t.LLMChars)
+			for _, tl := range t.Tools {
+				toolVals[tl.Name] = append(toolVals[tl.Name], tl.MS)
+			}
+			point.Total = t.TotalMS
+			point.ASR = t.ASRMS
+			point.LLM = t.LLMFirstMS
+			point.TTS = t.TTSSynthMS
+			point.Send = t.SendMS
+			point.Flag = t.Flag
 		}
 
-		// 趋势点：为了避免图上点太密，超过 30 条时只取最后 30 条
+		// 趋势点：旧记录也保留（分段为 0），这样旧历史也能看到总耗时走势；超过 30 条只取最后 30 条。
 		if len(recs) <= 30 || rec.Time.After(recs[len(recs)-30].Time) {
-			r.Trend = append(r.Trend, TrendPoint{
-				Time:     rec.Time.Format("01-02 15:04:05"),
-				ID:       rec.ID,
-				UserText: truncate(rec.UserText, 18),
-				Total:    t.TotalMS,
-				ASR:      t.ASRMS,
-				LLM:      t.LLMFirstMS,
-				TTS:      t.TTSSynthMS,
-				Send:     t.SendMS,
-				Flag:     t.Flag,
-				Devices:  rec.DeviceID,
-			})
+			r.Trend = append(r.Trend, point)
 		}
 	}
 

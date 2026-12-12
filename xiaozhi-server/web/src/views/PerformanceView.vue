@@ -123,7 +123,8 @@ const trendOption = computed(() => {
       { type: 'inside', throttle: 50 },
       { type: 'slider', height: 16, bottom: 8, borderColor: gridColor, fillerColor: 'rgba(37,99,235,.12)', handleStyle: { color: '#2563eb' }, textStyle: { color: '#9ca3af', fontSize: 9 }, dataBackground: { lineStyle: { color: '#cbd5e1' }, areaStyle: { color: '#eef1f5' } } },
     ],
-    series: trendSeries.map(s => ({
+    // 旧记录没有分段数据，只显示总耗时曲线，避免出现四条贴着 0 的干扰线
+    series: trendSeries.filter(s => s.key === 'total' || (data.value?.timing_count || 0) > 0).map(s => ({
       name: s.name, type: 'line', smooth: 0.25, symbol: 'circle', symbolSize: 5,
       showSymbol: trend.length <= 30, lineStyle: { width: 2 }, emphasis: { focus: 'series' },
       data: trend.map(p => p[s.key] || 0),
@@ -204,6 +205,7 @@ const stackOption = computed(() => {
 })
 
 const hasTrend = computed(() => (data.value?.trend || []).length > 0)
+const hasSegments = computed(() => (data.value?.timing_count || 0) > 0)
 </script>
 
 <template>
@@ -268,29 +270,39 @@ const hasTrend = computed(() => (data.value?.trend || []).length > 0)
         <div><b>暂无完整耗时数据</b><div class="sub">历史记录中没有分段埋点，进行一轮对话后将自动出现（老记录仅计入总耗时）。</div></div>
       </div>
 
-      <!-- 可视化图表区 -->
+      <!-- 可视化图表区：旧记录也显示总耗时趋势；无分段数据时给出明确提示 -->
       <template v-if="hasTrend">
         <div class="panel card">
           <h2>耗时趋势 <span class="tag">每轮对话 · 可缩放 / 悬停看明细</span></h2>
           <EChart :option="trendOption" height="330px" />
-        </div>
-
-        <div class="grid2">
-          <div class="panel card">
-            <h2>各环节耗时占比 <span class="tag">累计口径</span></h2>
-            <EChart :option="shareOption" height="290px" />
-            <div class="note">各环节耗时独立统计，TTS 与下发并行，累计值可能大于端到端总耗时。</div>
-          </div>
-          <div class="panel card">
-            <h2>分位数对比 <span class="tag">平均 / P50 / P90</span></h2>
-            <EChart :option="quantileOption" height="290px" />
-            <div class="note">P90 与平均差距越大，说明该阶段耗时越不稳定。</div>
+          <div v-if="!hasSegments" class="note">
+            当前历史为旧格式，仅能显示「总耗时」曲线。完成一轮新对话后，会自动补齐 ASR / LLM / TTS 分段曲线。
           </div>
         </div>
 
-        <div class="panel card">
-          <h2>逐轮阶段构成 <span class="tag">堆叠 · 累计口径</span></h2>
-          <EChart :option="stackOption" height="290px" />
+        <template v-if="hasSegments">
+          <div class="grid2">
+            <div class="panel card">
+              <h2>各环节耗时占比 <span class="tag">累计口径</span></h2>
+              <EChart :option="shareOption" height="290px" />
+              <div class="note">各环节耗时独立统计，TTS 与下发并行，累计值可能大于端到端总耗时。</div>
+            </div>
+            <div class="panel card">
+              <h2>分位数对比 <span class="tag">平均 / P50 / P90</span></h2>
+              <EChart :option="quantileOption" height="290px" />
+              <div class="note">P90 与平均差距越大，说明该阶段耗时越不稳定。</div>
+            </div>
+          </div>
+
+          <div class="panel card">
+            <h2>逐轮阶段构成 <span class="tag">堆叠 · 累计口径</span></h2>
+            <EChart :option="stackOption" height="290px" />
+          </div>
+        </template>
+        <div v-else class="panel card chart-empty">
+          <h2>分段可视化</h2>
+          <div class="big">◫</div>
+          <div>暂无分段耗时数据：当前历史为旧格式，只记录了总耗时。完成一轮新对话后，这里会显示环节占比、分位数对比和逐轮构成图。</div>
         </div>
       </template>
 
@@ -413,4 +425,6 @@ const hasTrend = computed(() => (data.value?.trend || []).length > 0)
 tr.summary { background: #fafbfc; }
 .share-cell { min-width: 90px; }
 .footnote { margin-top: 16px; }
+.chart-empty { text-align: center; padding: 28px 20px; color: var(--muted); font-size: 13px; }
+.chart-empty .big { font-size: 30px; color: #cbd5e1; margin-bottom: 8px; }
 </style>

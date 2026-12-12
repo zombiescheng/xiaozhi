@@ -50,10 +50,13 @@ func TestPerformanceScopes(t *testing.T) {
 		t.Fatalf("asr count=%d want 3", ten.Stages[StageASR].Count)
 	}
 
-	// 全部：趋势点数 = 有 timing 的轮数
+	// 全部：趋势点包含全部 5 轮（旧记录只有总耗时，分段为 0）
 	all := s.Performance("all")
-	if len(all.Trend) != 3 {
-		t.Fatalf("trend=%d want 3", len(all.Trend))
+	if len(all.Trend) != 5 {
+		t.Fatalf("trend=%d want 5", len(all.Trend))
+	}
+	if all.Trend[0].Flag != "旧记录·仅总耗时" || all.Trend[0].Total != 100 {
+		t.Fatalf("legacy trend point=%+v", all.Trend[0])
 	}
 	if all.Tools[0].Name != "get_weather" || all.Tools[0].Count != 3 {
 		t.Fatalf("tool stat=%+v", all.Tools)
