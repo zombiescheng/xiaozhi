@@ -39,6 +39,8 @@ import json
 import os
 import socket
 import sys
+import threading
+import time
 import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -53,6 +55,27 @@ SAMPLE_RATE = int(os.getenv("TTS_SAMPLE_RATE", "16000"))
 FRAME_MS = int(os.getenv("TTS_FRAME_MS", "60"))
 LISTEN = os.getenv("TTS_LISTEN", "0.0.0.0")
 PORT = int(os.getenv("TTS_PORT", "8002"))
+
+# 连接复用开关：默认开启。设 TTS_REUSE=0 可回退到「每句新建连接」的旧行为。
+REUSE = os.getenv("TTS_REUSE", "1") not in ("0", "false", "False")
+# 单条 WS 连接最多处理多少轮后主动重建（微软 Sec-MS-GEC token 基于时间，
+# 长时间连接会 403；主动轮换避开）。同时设空闲秒数，空闲过久也重建。
+MAX_TURNS = int(os.getenv("TTS_MAX_TURNS", "60"))
+IDLE_SECONDS = int(os.getenv("TTS_IDLE_SECONDS", "120"))
+
+# 长连接会话按 voice 缓存，懒加载（首次合成才建线程/连接）。
+# 一条连接绑定一个音色，不同 voice 各用一条连接。
+_SESSIONS = {}
+_SESSIONS_LOCK = threading.Lock()
+
+
+def get_session(voice: str):
+    with _SESSIONS_LOCK:
+        s = _SESSIONS.get(voice)
+        if s is None:
+            s = EdgeTTSSession(voice, MAX_TURNS, IDLE_SECONDS)
+            _SESSIONS[voice] = s
+        return s
 
 # edge-tts 走微软在线服务，免费、无需 API Key；需要能访问外网。
 # 若环境有 HTTP_PROXY，aiohttp 默认会读取，一般无需额外处理。
@@ -149,6 +172,143 @@ def audio_url_to_opus_frames(url: str, max_ms: int = 240000) -> list[bytes]:
     return frames
 
 
+class EdgeTTSSession:
+    """维护一条到微软的 WebSocket 长连接，在其上串行合成多句。
+
+    实测（edge-tts 7.4.2）：每句新建连接约 1.0~1.4s，单连接多轮约 0.25~0.33s，
+    延迟主要来自每句的 TCP+TLS+WS 握手与鉴权，长连接把这些摊薄到几乎为零。
+
+    并发安全：微软协议要求同一连接上的请求按「发 SSML→收 turn.end」顺序串行，
+    因此用一个 asyncio.Lock 串行化；HTTP 层是多线程的，全部通过 run_coroutine_
+    threadsafe 投递到本类专属的后台事件循环，不再像旧路径那样每次 asyncio.run。
+    """
+
+    def __init__(self, voice: str, max_turns: int, idle_seconds: int):
+        self.voice = voice
+        self.max_turns = max_turns
+        self.idle_seconds = idle_seconds
+        self._loop = asyncio.new_event_loop()
+        self._lock = asyncio.Lock()
+        self._ws = None
+        self._session = None
+        self._turns = 0
+        self._last_used = 0.0
+        self._thread = threading.Thread(target=self._loop_runner, daemon=True,
+                                        name="tts-ws-loop")
+        self._thread.start()
+
+    def _loop_runner(self):
+        asyncio.set_event_loop(self._loop)
+        self._loop.run_forever()
+
+    def synth(self, text: str) -> bytes:
+        """线程安全入口：把合成任务投递到专属 loop 并等待结果。"""
+        fut = asyncio.run_coroutine_threadsafe(self._synth_locked(text), self._loop)
+        return fut.result(timeout=40)
+
+    async def _ensure_conn(self):
+        """需要时建立（或重建）WS 连接。"""
+        now = time.time()
+        need_new = (
+            self._ws is None
+            or self._ws.closed
+            or self._turns >= self.max_turns
+            or (now - self._last_used) > self.idle_seconds
+        )
+        if not need_new:
+            return
+        await self._close_conn()
+        import aiohttp
+        from edge_tts.constants import WSS_URL, WSS_HEADERS, SEC_MS_GEC_VERSION
+        from edge_tts.drm import DRM
+        from edge_tts.network import SSL_CTX, ws_receive_timeout
+        from edge_tts.protocol import connect_id, date_to_string
+
+        url = (f"{WSS_URL}&ConnectionId={connect_id()}"
+               f"&Sec-MS-GEC={DRM.generate_sec_ms_gec()}"
+               f"&Sec-MS-GEC-Version={SEC_MS_GEC_VERSION}")
+        self._session = aiohttp.ClientSession(trust_env=True)
+        self._ws = await self._session.ws_connect(
+            url, compress=15, headers=DRM.headers_with_muid(WSS_HEADERS),
+            ssl=SSL_CTX, **ws_receive_timeout(60),
+        )
+        # speech.config 一条连接只需发一次
+        await self._ws.send_str(
+            f"X-Timestamp:{date_to_string()}\r\n"
+            "Content-Type:application/json; charset=utf-8\r\n"
+            "Path:speech.config\r\n\r\n"
+            '{"context":{"synthesis":{"audio":{"metadataoptions":{'
+            '"sentenceBoundaryEnabled":"true","wordBoundaryEnabled":"false"},'
+            '"outputFormat":"audio-24khz-48kbitrate-mono-mp3"}}}}'
+        )
+        self._turns = 0
+        print(f"[tts-reuse] WS 连接已建立", flush=True)
+
+    async def _close_conn(self):
+        ws, sess = self._ws, self._session
+        self._ws, self._session = None, None
+        if ws is not None:
+            try:
+                await ws.close()
+            except Exception:
+                pass
+        if sess is not None:
+            try:
+                await sess.close()
+            except Exception:
+                pass
+
+    async def _synth_locked(self, text: str) -> bytes:
+        from edge_tts.config import TTSConfig
+        from edge_tts.protocol import (
+            connect_id, date_to_string, mkssml, ssml_headers_plus_data,
+            get_headers_and_data,
+        )
+        import aiohttp
+        try:
+            async with self._lock:
+                tc = TTSConfig(self.voice, RATE, VOLUME, PITCH, "SentenceBoundary")
+                for attempt in range(1, 3):  # 断线/403 重建连接重试一次
+                    try:
+                        await self._ensure_conn()
+                        await self._ws.send_str(ssml_headers_plus_data(
+                            connect_id(), date_to_string(), mkssml(tc, text)
+                        ))
+                        audio = bytearray()
+                        got, turn_end = False, False
+                        while True:
+                            msg = await self._ws.receive()
+                            if msg.type == aiohttp.WSMsgType.TEXT:
+                                enc = msg.data.encode("utf-8")
+                                params, _ = get_headers_and_data(enc, enc.find(b"\r\n\r\n"))
+                                if params.get(b"Path") == b"turn.end":
+                                    turn_end = True
+                                    break
+                            elif msg.type == aiohttp.WSMsgType.BINARY:
+                                hlen = int.from_bytes(msg.data[:2], "big")
+                                params, data = get_headers_and_data(msg.data, hlen)
+                                if params.get(b"Path") == b"audio" and data:
+                                    audio.extend(data)
+                                    got = True
+                            elif msg.type in (aiohttp.WSMsgType.CLOSED,
+                                              aiohttp.WSMsgType.ERROR,
+                                              aiohttp.WSMsgType.CLOSE):
+                                raise RuntimeError("WS 连接中断")
+                        if not got or not turn_end:
+                            raise RuntimeError("本轮无音频或未收到 turn.end")
+                        self._turns += 1
+                        self._last_used = time.time()
+                        return bytes(audio)
+                    except Exception as e:
+                        print(f"[tts-reuse] 第 {attempt} 次失败: {type(e).__name__}: {e}",
+                              flush=True)
+                        await self._close_conn()
+                        if attempt >= 2:
+                            raise
+        except Exception:
+            raise
+
+
 def is_speakable(text: str) -> bool:
     """是否含可发音字符。
 
@@ -189,6 +349,18 @@ def synthesize(text: str, voice: str) -> list[bytes]:
                 await asyncio.sleep(0.4 * attempt)
         raise last
 
+    # 连接复用路径：优先用长连接会话；失败则降级到旧的每次新建方式，
+    # 保证即使长连接因 token/网络问题失效也不会让合成整体失败。
+    if REUSE:
+        t0 = time.perf_counter()
+        try:
+            mp3 = get_session(voice).synth(text)
+            print(f"[tts] 复用连接合成 {len(text)}字 耗时 {int((time.perf_counter()-t0)*1000)}ms",
+                  flush=True)
+            return _mp3_to_opus_frames(mp3)
+        except Exception as e:
+            print(f"[tts-reuse] 长连接路径失败，降级到新建连接: {type(e).__name__}: {e}",
+                  flush=True)
     mp3 = asyncio.run(collect())
     return _mp3_to_opus_frames(mp3)
 
@@ -206,7 +378,8 @@ class Handler(BaseHTTPRequestHandler):
         path = urlparse(self.path).path
         if path == "/healthz":
             self._json(200, {"ok": True, "engine": "edge-tts", "voice": VOICE,
-                             "sample_rate": SAMPLE_RATE, "frame_ms": FRAME_MS})
+                             "sample_rate": SAMPLE_RATE, "frame_ms": FRAME_MS,
+                             "reuse": REUSE, "sessions": len(_SESSIONS)})
         else:
             self._json(404, {"ok": False, "error": "not found"})
 
