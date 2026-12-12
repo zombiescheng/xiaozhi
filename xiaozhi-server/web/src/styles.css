@@ -5,15 +5,18 @@
   --shadow: 0 1px 3px rgba(16,24,40,.06), 0 8px 24px rgba(16,24,40,.04);
 }
 * { box-sizing: border-box; }
+html, body { height: 100%; }
 body {
   margin: 0; background: var(--bg); color: var(--ink);
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
   font-size: 14px; line-height: 1.55;
+  overflow: hidden; /* 整页不滚动，仅内容区自滚动 */
 }
-.app { display: flex; min-height: 100vh; }
+#app { height: 100vh; }
+.app { display: flex; height: 100vh; overflow: hidden; }
 .side {
   width: 232px; background: #111827; color: #cbd5e1; flex: 0 0 auto;
-  display: flex; flex-direction: column;
+  display: flex; flex-direction: column; height: 100vh; min-height: 0;
 }
 .brand { padding: 20px 20px 16px; border-bottom: 1px solid #1f2937; }
 .brand .logo { font-size: 17px; font-weight: 700; color: #fff; display: flex; align-items: center; gap: 9px; }
@@ -22,7 +25,7 @@ body {
   display: flex; align-items: center; justify-content: center; font-size: 14px; color: #fff;
 }
 .brand .ver { font-size: 11px; color: #64748b; margin-top: 6px; }
-.nav { padding: 12px 10px; flex: 1; }
+.nav { padding: 12px 10px; flex: 1; overflow-y: auto; min-height: 0; }
 .nav a {
   display: flex; align-items: center; gap: 11px; padding: 10px 12px; border-radius: 8px;
   color: #94a3b8; text-decoration: none; font-size: 13.5px; margin-bottom: 3px;
@@ -37,9 +40,9 @@ body {
 .nav .future { opacity: .62; }
 .nav .lock { font-size: 11px; color: #94a3b8; background: #1f2937; padding: 2px 8px; border-radius: 5px; margin-left: auto; }
 .side-foot { padding: 14px 20px; border-top: 1px solid #1f2937; font-size: 11px; color: #64748b; }
-.main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.main { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; height: 100vh; }
 .top {
-  height: 60px; background: #fff; border-bottom: 1px solid var(--line);
+  height: 60px; flex: 0 0 60px; background: #fff; border-bottom: 1px solid var(--line);
   display: flex; align-items: center; justify-content: space-between; padding: 0 28px;
 }
 .top h1 { font-size: 16px; margin: 0; font-weight: 650; }
@@ -47,7 +50,7 @@ body {
 .dot { width: 8px; height: 8px; border-radius: 50%; background: #9ca3af; }
 .dot.on { background: var(--up); box-shadow: 0 0 0 3px rgba(14,159,110,.14); }
 .dot.err { background: var(--err); }
-.content { padding: 26px 28px; flex: 1; }
+.content { padding: 26px 28px; flex: 1; min-height: 0; overflow-y: auto; }
 .page { animation: fade .25s ease; }
 @keyframes fade { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
 .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 14px; margin-bottom: 20px; }

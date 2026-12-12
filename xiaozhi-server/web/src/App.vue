@@ -27,23 +27,47 @@ const nav = [
   { key: 'logs', label: '运行日志', icon: '▤', comp: LogsView },
 ]
 
-const current = ref('overview')
+const validKeys = nav.map((n) => n.key)
+
+// 从 URL hash 解析当前页，非法值回退到 overview
+function pageFromHash() {
+  const m = location.hash.match(/^#\/?([A-Za-z0-9_-]+)/)
+  const key = m && m[1]
+  return validKeys.includes(key) ? key : 'overview'
+}
+
+const current = ref(pageFromHash())
 const currentComp = computed(() => nav.find((n) => n.key === current.value)?.comp)
 const currentLabel = computed(() => nav.find((n) => n.key === current.value)?.label || '')
 const devBadge = computed(() => state.overview?.online_devices ?? 0)
 const toolBadge = computed(() => state.overview?.tool_count ?? 0)
 
 function select(key) {
+  // pushState 写入 hash：刷新可保持，且支持浏览器前进/后退
+  if (location.hash !== '#/' + key) history.pushState(null, '', '#/' + key)
   current.value = key
   refresh(key)
 }
 
+// 浏览器前进/后退时同步页面（pushState 本身不触发 popstate，但后退会）
+function onPopState() {
+  const key = pageFromHash()
+  if (key !== current.value) {
+    current.value = key
+    refresh(key)
+  }
+}
+
 let timer = null
 onMounted(() => {
+  window.addEventListener('popstate', onPopState)
   refresh(current.value)
   timer = setInterval(() => refresh(current.value), 2000)
 })
-onUnmounted(() => clearInterval(timer))
+onUnmounted(() => {
+  window.removeEventListener('popstate', onPopState)
+  clearInterval(timer)
+})
 </script>
 
 <template>

@@ -89,49 +89,6 @@ const axisLabel = { color: '#9ca3af', fontSize: 10 }
 const tipStyle = { backgroundColor: 'rgba(255,255,255,.98)', borderColor: '#e5e9f0', borderWidth: 1, textStyle: { color: '#1f2430', fontSize: 12 }, extraCssText: 'box-shadow:0 4px 16px rgba(16,24,40,.12);border-radius:8px;' }
 const legendStyle = { textStyle: { color: '#6b7280', fontSize: 11 }, icon: 'roundRect', itemWidth: 12, itemHeight: 8 }
 
-// 1. 耗时趋势折线（替换原 SVG）
-const trendSeries = [
-  { key: 'total', name: '总耗时', color: '#dc2626' },
-  { key: 'tts', name: 'TTS 合成', color: '#0e9f6e' },
-  { key: 'llm', name: 'LLM 首字', color: '#7c3aed' },
-  { key: 'asr', name: 'ASR', color: '#2563eb' },
-]
-const trendOption = computed(() => {
-  const trend = data.value?.trend || []
-  return {
-    animationDuration: 400,
-    color: trendSeries.map(s => s.color),
-    tooltip: {
-      ...tipStyle, trigger: 'axis',
-      axisPointer: { type: 'line', lineStyle: { color: '#cbd5e1', type: 'dashed' } },
-      formatter: params => {
-        if (!params?.length) return ''
-        const i = params[0].dataIndex
-        const p = trend[i] || {}
-        let h = `<b>${p.time || ''}</b>`
-        if (p.user_text) h += `<br/><span style="color:#6b7280">“${p.user_text}”</span>`
-        params.forEach(x => { h += `<br/>${x.marker} ${x.seriesName}: <b>${ms(x.value)}</b>` })
-        if (p.flag) h += `<br/><span style="color:#d97706">${p.flag}</span>`
-        return h
-      },
-    },
-    legend: { ...legendStyle, data: trendSeries.map(s => s.name), top: 0 },
-    grid: { left: 52, right: 18, top: 34, bottom: 52 },
-    xAxis: { type: 'category', boundaryGap: false, data: trend.map(p => p.time), axisLine: { lineStyle: { color: gridColor } }, axisLabel: { ...axisLabel, hideOverlap: true } },
-    yAxis: { type: 'value', name: '耗时', nameTextStyle: { color: '#9ca3af', fontSize: 10 }, splitLine: { lineStyle: { color: gridColor } }, axisLabel: { ...axisLabel, formatter: v => v >= 1000 ? (v / 1000) + 's' : v } },
-    dataZoom: [
-      { type: 'inside', throttle: 50 },
-      { type: 'slider', height: 16, bottom: 8, borderColor: gridColor, fillerColor: 'rgba(37,99,235,.12)', handleStyle: { color: '#2563eb' }, textStyle: { color: '#9ca3af', fontSize: 9 }, dataBackground: { lineStyle: { color: '#cbd5e1' }, areaStyle: { color: '#eef1f5' } } },
-    ],
-    // 旧记录没有分段数据，只显示总耗时曲线，避免出现四条贴着 0 的干扰线
-    series: trendSeries.filter(s => s.key === 'total' || (data.value?.timing_count || 0) > 0).map(s => ({
-      name: s.name, type: 'line', smooth: 0.25, symbol: 'circle', symbolSize: 5,
-      showSymbol: trend.length <= 30, lineStyle: { width: 2 }, emphasis: { focus: 'series' },
-      data: trend.map(p => p[s.key] || 0),
-    })),
-  }
-})
-
 // 2. 各环节平均耗时占比环形图
 const shareOption = computed(() => {
   const st = data.value?.stages || {}
@@ -155,31 +112,6 @@ const shareOption = computed(() => {
       itemStyle: { borderColor: '#fff', borderWidth: 2 }, label: { show: false }, labelLine: { show: false },
       data: parts.map(p => ({ name: p.name, value: st[p.key].avg || 0 })),
     }],
-  }
-})
-
-// 3. 主要阶段分位数对比柱状图（avg / P50 / P90）
-const quantileKeys = [
-  { key: 'asr', label: '语音识别' }, { key: 'llm_first', label: 'LLM首字' },
-  { key: 'tool', label: '工具' }, { key: 'tts_first', label: 'TTS首帧' },
-  { key: 'tts_synth', label: 'TTS合成' }, { key: 'send', label: '下发' },
-]
-const quantileOption = computed(() => {
-  const st = data.value?.stages || {}
-  const keys = quantileKeys.filter(k => (st[k.key]?.count || 0) > 0)
-  return {
-    animationDuration: 400,
-    color: ['#2563eb', '#0e9f6e', '#f59e0b'],
-    tooltip: { ...tipStyle, trigger: 'axis', axisPointer: { type: 'shadow' }, formatter: params => { let h = `<b>${params[0].axisValue}</b>`; params.forEach(x => { h += `<br/>${x.marker} ${x.seriesName}: <b>${ms(x.value)}</b>` }); return h } },
-    legend: { ...legendStyle, data: ['平均', 'P50 中位数', 'P90'], top: 0 },
-    grid: { left: 52, right: 16, top: 34, bottom: 28 },
-    xAxis: { type: 'category', data: keys.map(k => k.label), axisLine: { lineStyle: { color: gridColor } }, axisLabel: { ...axisLabel, interval: 0 } },
-    yAxis: { type: 'value', splitLine: { lineStyle: { color: gridColor } }, axisLabel: { ...axisLabel, formatter: v => v >= 1000 ? (v / 1000) + 's' : v } },
-    series: [
-      { name: '平均', type: 'bar', data: keys.map(k => st[k.key].avg), barMaxWidth: 22, itemStyle: { borderRadius: [3, 3, 0, 0] } },
-      { name: 'P50 中位数', type: 'bar', data: keys.map(k => st[k.key].p50), barMaxWidth: 22, itemStyle: { borderRadius: [3, 3, 0, 0] } },
-      { name: 'P90', type: 'bar', data: keys.map(k => st[k.key].p90), barMaxWidth: 22, itemStyle: { borderRadius: [3, 3, 0, 0] } },
-    ],
   }
 })
 
@@ -241,6 +173,11 @@ const hasSegments = computed(() => (data.value?.timing_count || 0) > 0)
           <div class="foot">识别 + LLM首字 + TTS首帧</div>
         </div>
         <div class="card stat">
+          <div class="lab">ASR 语音识别</div>
+          <div class="val">{{ ms(data.stages?.asr?.avg) }}</div>
+          <div class="foot">范围 {{ ms(data.stages?.asr?.min) }} ~ {{ ms(data.stages?.asr?.max) }}</div>
+        </div>
+        <div class="card stat">
           <div class="lab">LLM 首字</div>
           <div class="val">{{ ms(data.stages?.llm_first?.avg) }}</div>
           <div class="foot">范围 {{ ms(data.stages?.llm_first?.min) }} ~ {{ ms(data.stages?.llm_first?.max) }}</div>
@@ -270,28 +207,13 @@ const hasSegments = computed(() => (data.value?.timing_count || 0) > 0)
         <div><b>暂无完整耗时数据</b><div class="sub">历史记录中没有分段埋点，进行一轮对话后将自动出现（老记录仅计入总耗时）。</div></div>
       </div>
 
-      <!-- 可视化图表区：旧记录也显示总耗时趋势；无分段数据时给出明确提示 -->
+      <!-- 可视化图表区：无分段数据时给出明确提示 -->
       <template v-if="hasTrend">
-        <div class="panel card">
-          <h2>耗时趋势 <span class="tag">每轮对话 · 可缩放 / 悬停看明细</span></h2>
-          <EChart :option="trendOption" height="330px" />
-          <div v-if="!hasSegments" class="note">
-            当前历史为旧格式，仅能显示「总耗时」曲线。完成一轮新对话后，会自动补齐 ASR / LLM / TTS 分段曲线。
-          </div>
-        </div>
-
         <template v-if="hasSegments">
-          <div class="grid2">
-            <div class="panel card">
-              <h2>各环节耗时占比 <span class="tag">累计口径</span></h2>
-              <EChart :option="shareOption" height="290px" />
-              <div class="note">各环节耗时独立统计，TTS 与下发并行，累计值可能大于端到端总耗时。</div>
-            </div>
-            <div class="panel card">
-              <h2>分位数对比 <span class="tag">平均 / P50 / P90</span></h2>
-              <EChart :option="quantileOption" height="290px" />
-              <div class="note">P90 与平均差距越大，说明该阶段耗时越不稳定。</div>
-            </div>
+          <div class="panel card">
+            <h2>各环节耗时占比 <span class="tag">累计口径</span></h2>
+            <EChart :option="shareOption" height="290px" />
+            <div class="note">各环节耗时独立统计，TTS 与下发并行，累计值可能大于端到端总耗时。</div>
           </div>
 
           <div class="panel card">
@@ -302,7 +224,7 @@ const hasSegments = computed(() => (data.value?.timing_count || 0) > 0)
         <div v-else class="panel card chart-empty">
           <h2>分段可视化</h2>
           <div class="big">◫</div>
-          <div>暂无分段耗时数据：当前历史为旧格式，只记录了总耗时。完成一轮新对话后，这里会显示环节占比、分位数对比和逐轮构成图。</div>
+          <div>暂无分段耗时数据：当前历史为旧格式，只记录了总耗时。完成一轮新对话后，这里会显示环节占比和逐轮构成图。</div>
         </div>
       </template>
 

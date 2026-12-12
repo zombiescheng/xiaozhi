@@ -12,17 +12,18 @@
     --shadow:0 1px 3px rgba(16,24,40,.06),0 8px 24px rgba(16,24,40,.04);
   }
   *{box-sizing:border-box}
+  html,body{height:100%}
   body{margin:0;background:var(--bg);color:var(--ink);
     font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
-    font-size:14px;line-height:1.55}
-  .app{display:flex;min-height:100vh}
-  .side{width:232px;background:#111827;color:#cbd5e1;flex:0 0 auto;display:flex;flex-direction:column}
+    font-size:14px;line-height:1.55;overflow:hidden}
+  .app{display:flex;height:100vh;overflow:hidden}
+  .side{width:232px;background:#111827;color:#cbd5e1;flex:0 0 auto;display:flex;flex-direction:column;height:100vh;min-height:0}
   .brand{padding:20px 20px 16px;border-bottom:1px solid #1f2937}
   .brand .logo{font-size:17px;font-weight:700;color:#fff;display:flex;align-items:center;gap:9px}
   .brand .logo span{width:26px;height:26px;border-radius:7px;background:var(--brand);
     display:flex;align-items:center;justify-content:center;font-size:14px;color:#fff}
   .brand .ver{font-size:11px;color:#64748b;margin-top:6px}
-  .nav{padding:12px 10px;flex:1}
+  .nav{padding:12px 10px;flex:1;overflow-y:auto;min-height:0}
   .nav a{display:flex;align-items:center;gap:11px;padding:10px 12px;border-radius:8px;
     color:#94a3b8;text-decoration:none;font-size:13.5px;margin-bottom:3px;cursor:pointer;transition:.15s}
   .nav a:hover{background:#1f2937;color:#e2e8f0}
@@ -32,7 +33,7 @@
   .nav a.active .badge{background:rgba(255,255,255,.22)}
   .nav .sec{font-size:10.5px;color:#475569;padding:14px 12px 6px;letter-spacing:1px;text-transform:uppercase}
   .side-foot{padding:14px 20px;border-top:1px solid #1f2937;font-size:11px;color:#64748b}
-  .main{flex:1;min-width:0;display:flex;flex-direction:column}
+  .main{flex:1;min-width:0;min-height:0;display:flex;flex-direction:column;height:100vh}
   .top{height:60px;background:#fff;border-bottom:1px solid var(--line);display:flex;
     align-items:center;justify-content:space-between;padding:0 28px}
   .top h1{font-size:16px;margin:0;font-weight:650}
@@ -40,7 +41,7 @@
   .dot{width:8px;height:8px;border-radius:50%;background:#9ca3af}
   .dot.on{background:var(--up);box-shadow:0 0 0 3px rgba(14,159,110,.14)}
   .dot.err{background:var(--err)}
-  .content{padding:26px 28px;flex:1;overflow:auto}
+  .content{padding:26px 28px;flex:1;min-height:0;overflow-y:auto}
   .page{display:none}
   .page.active{display:block;animation:fade .25s ease}
   @keyframes fade{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}
@@ -237,17 +238,25 @@ const connText = document.getElementById('connText');
 const titles = {overview:'总览',devices:'设备',capabilities:'能力配置',tools:'工具',
   music:'音源与音乐',config:'系统配置',diag:'链路诊断'};
 
+const pages = Object.keys(titles);
+function pageFromHash(){
+  const m = location.hash.match(/^#\/?([A-Za-z0-9_-]+)/);
+  const p = m && m[1];
+  return pages.indexOf(p) >= 0 ? p : 'overview';
+}
+function showPage(p, pushHash){
+  if(!document.getElementById('page-'+p)) p = 'overview';
+  if(pushHash && location.hash !== '#/'+p) history.pushState(null, '', '#/'+p);
+  document.querySelectorAll('.nav a').forEach(function(x){x.classList.toggle('active', x.dataset.page===p)});
+  document.querySelectorAll('.page').forEach(function(x){x.classList.toggle('active', x.id==='page-'+p)});
+  document.getElementById('pageTitle').textContent = titles[p]||p;
+  refresh();
+}
 document.querySelectorAll('.nav a[data-page]').forEach(function(a){
-  a.addEventListener('click', function(){
-    const p = a.dataset.page;
-    document.querySelectorAll('.nav a').forEach(function(x){x.classList.remove('active')});
-    document.querySelectorAll('.page').forEach(function(x){x.classList.remove('active')});
-    a.classList.add('active');
-    document.getElementById('page-'+p).classList.add('active');
-    document.getElementById('pageTitle').textContent = titles[p]||p;
-    refresh();
-  });
+  a.addEventListener('click', function(){ showPage(a.dataset.page, true); });
 });
+window.addEventListener('popstate', function(){ showPage(pageFromHash(), false); });
+showPage(pageFromHash(), false);
 
 async function api(path){
   const r = await fetch(BASE+path, {cache:'no-store'});
