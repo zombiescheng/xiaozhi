@@ -431,6 +431,7 @@ func (p *Pipeline) Run(parent context.Context, sess *session.Context, audioIn []
 			ToolCalls:   toolCalls,
 			LatencyMS:   time.Since(start).Milliseconds(),
 			Interrupted: ctx.Err() != nil,
+			Timing:      tm.snapshot(), // 分段耗时：性能分析页的数据来源
 		}
 		// assistantText 由循环内赋值，此处通过闭包捕获（见函数末尾声明）
 		rec.AssistantText = assistantText

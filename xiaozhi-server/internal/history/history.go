@@ -23,18 +23,54 @@ type ToolCallRecord struct {
 	Error  string `json:"error,omitempty"`
 }
 
+// TurnTiming 一轮 LLM 调用的耗时拆解。
+type TurnTiming struct {
+	ConnectMS int64 `json:"connect_ms"` // 发起到首个 chunk（建连 + 首 token）
+	StreamMS  int64 `json:"stream_ms"`  // 首 chunk 到流结束
+	TotalMS   int64 `json:"total_ms"`
+	Chars     int   `json:"chars"`
+}
+
+// ToolTiming 一次工具调用的耗时。
+type ToolTiming struct {
+	Name string `json:"name"`
+	MS   int64  `json:"ms"`
+}
+
+// Timing 一轮对话的分段耗时（pipeline 埋点写入，性能分析页读取）。
+type Timing struct {
+	TotalMS         int64        `json:"total_ms"`        // 端到端
+	DecodeMS        int64        `json:"decode_ms"`       // 音频解码
+	ASRMS           int64        `json:"asr_ms"`          // 语音识别
+	BuildMS         int64        `json:"build_ms"`        // 构造消息 + 工具描述
+	Turns           []TurnTiming `json:"turns,omitempty"` // LLM 每轮
+	LLMFirstMS      int64        `json:"llm_first_ms"`    // 首轮首字延迟
+	LLMTotalMS      int64        `json:"llm_total_ms"`    // 所有轮累计
+	LLMChars        int          `json:"llm_chars"`       // 生成字符数
+	ToolMS          int64        `json:"tool_ms"`         // 工具累计
+	Tools           []ToolTiming `json:"tools,omitempty"`
+	TTSFirstMS      int64        `json:"tts_first_ms"` // 首句入队到首帧
+	TTSSynthMS      int64        `json:"tts_synth_ms"` // 合成累计
+	TTSSentences    int          `json:"tts_sentences"`
+	TTSChunks       int          `json:"tts_chunks"`
+	SendMS          int64        `json:"send_ms"`           // 下发（含 60ms/帧节奏等待）
+	FirstResponseMS int64        `json:"first_response_ms"` // 识别 + LLM 首字 + TTS 首帧
+	Flag            string       `json:"flag,omitempty"`    // 提前结束原因
+}
+
 // Record 一轮完整对话记录。
 type Record struct {
-	ID            string            `json:"id"`
-	Time          time.Time         `json:"time"`
-	DeviceID      string            `json:"device_id"`
-	SessionID     string            `json:"session_id"`
-	SpeakerID     string            `json:"speaker_id,omitempty"`
-	UserText      string            `json:"user_text"`
-	AssistantText string            `json:"assistant_text"`
-	ToolCalls     []ToolCallRecord  `json:"tool_calls,omitempty"`
-	LatencyMS     int64             `json:"latency_ms"`     // 从收到语音到回复完成
-	Interrupted   bool              `json:"interrupted,omitempty"`
+	ID            string           `json:"id"`
+	Time          time.Time        `json:"time"`
+	DeviceID      string           `json:"device_id"`
+	SessionID     string           `json:"session_id"`
+	SpeakerID     string           `json:"speaker_id,omitempty"`
+	UserText      string           `json:"user_text"`
+	AssistantText string           `json:"assistant_text"`
+	ToolCalls     []ToolCallRecord `json:"tool_calls,omitempty"`
+	LatencyMS     int64            `json:"latency_ms"` // 从收到语音到回复完成
+	Interrupted   bool             `json:"interrupted,omitempty"`
+	Timing        *Timing          `json:"timing,omitempty"` // 分段耗时（新记录才有）
 }
 
 // Store 对话记录存储。

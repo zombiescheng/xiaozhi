@@ -31,6 +31,7 @@ export const api = {
   historyStats: () => get('/api/admin/history/stats'),
   historyDevices: () => get('/api/admin/history/devices'),
   historyClear: () => post('/api/admin/history/clear', {}),
+  performance: (scope) => get('/api/admin/performance?scope=' + (scope || 'last10')),
   musicStatus: () => get('/api/admin/music/status'),
   musicSearch: (keyword) => get('/api/admin/music/search?keyword=' + encodeURIComponent(keyword)),
   musicStreams: () => get('/api/admin/music/streams'),

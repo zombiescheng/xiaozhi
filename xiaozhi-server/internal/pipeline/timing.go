@@ -6,6 +6,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/local/xiaozhi-server/internal/history"
 )
 
 // turnTiming 记录一轮 LLM 调用的耗时拆解。
@@ -111,6 +113,49 @@ func (t *runTiming) setSend(d time.Duration) {
 	t.mu.Unlock()
 }
 func (t *runTiming) setFlag(s string) { t.mu.Lock(); t.flag = s; t.mu.Unlock() }
+
+// snapshot 把埋点数据转成可持久化的分段耗时（写入对话记录，供性能分析页统计）。
+func (t *runTiming) snapshot() *history.Timing {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	s := &history.Timing{
+		TotalMS:      t.sinceMS(),
+		DecodeMS:     t.decodeMS,
+		ASRMS:        t.asrMS,
+		BuildMS:      t.buildMS,
+		TTSSynthMS:   t.ttsSynthMS,
+		TTSSentences: t.ttsSentence,
+		TTSChunks:    t.ttsChunks,
+		SendMS:       t.sendMS,
+		Flag:         t.flag,
+	}
+	// LLM：首轮首字延迟 + 各轮累计
+	var totalTurns, totalChars int64
+	for _, r := range t.turns {
+		s.Turns = append(s.Turns, history.TurnTiming{
+			ConnectMS: r.connectMS, StreamMS: r.streamMS, TotalMS: r.totalMS, Chars: r.chars,
+		})
+		totalTurns += r.totalMS
+		totalChars += int64(r.chars)
+		if len(s.Turns) == 1 {
+			s.LLMFirstMS = r.connectMS
+		}
+	}
+	s.LLMTotalMS = totalTurns
+	s.LLMChars = int(totalChars)
+	// 工具累计
+	for _, tl := range t.tools {
+		s.Tools = append(s.Tools, history.ToolTiming{Name: tl.name, MS: tl.ms})
+		s.ToolMS += tl.ms
+	}
+	// TTS 首帧：取首句入队 → 首帧；首响 = 起点 → 首句入队 + 首帧
+	if !t.firstEnqueued.IsZero() {
+		toEnqueue := t.firstEnqueued.Sub(t.t0).Milliseconds()
+		s.TTSFirstMS = t.ttsFirstMS
+		s.FirstResponseMS = toEnqueue + t.ttsFirstMS
+	}
+	return s
+}
 
 // stage 输出单个阶段的实时打点（毫秒相对 Run 起点），便于在日志流里看进度。
 func (t *runTiming) stage(name, detail string) {

@@ -83,6 +83,7 @@ func (s *Server) Register(mux *http.ServeMux) {
 	mux.HandleFunc("/api/admin/history/stats", s.historyStats)
 	mux.HandleFunc("/api/admin/history/devices", s.historyDevices)
 	mux.HandleFunc("/api/admin/history/clear", s.historyClear)
+	mux.HandleFunc("/api/admin/performance", s.performance)
 	mux.HandleFunc("/api/admin/music/status", s.musicStatus)
 	mux.HandleFunc("/api/admin/music/search", s.musicSearch)
 	mux.HandleFunc("/api/admin/music/streams", s.musicStreams)

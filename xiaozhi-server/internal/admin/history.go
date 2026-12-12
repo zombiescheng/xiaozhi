@@ -59,6 +59,19 @@ func (s *Server) historyClear(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]any{"ok": true})
 }
 
+// performance 性能统计：?scope=last1|last10|all（默认 last10）。
+func (s *Server) performance(w http.ResponseWriter, r *http.Request) {
+	if s.history == nil {
+		writeJSON(w, map[string]any{"scope": "all", "sample_count": 0, "stages": map[string]any{}})
+		return
+	}
+	scope := r.URL.Query().Get("scope")
+	if scope == "" {
+		scope = "last10"
+	}
+	writeJSON(w, s.history.Performance(scope))
+}
+
 func atoiDefault(s string, def int) int {
 	if s == "" {
 		return def
