@@ -13,6 +13,7 @@ my-source.js
 # 运行时数据（对话记录、服务日志等）
 xiaozhi-server/data/
 xiaozhi-server/logs/
+xiaozhi-server/docker/data/
 *.jsonl
 *.log
 

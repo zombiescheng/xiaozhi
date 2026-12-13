@@ -1,0 +1,51 @@
+# 容器专用配置模板。占位符 @xxx@ 由 entrypoint.sh 在启动时用环境变量渲染。
+# 容器内四个服务同处一个 network namespace，服务间一律走 127.0.0.1；
+# 只有需要设备/浏览器访问的地址（OTA/WS、音乐拉流）才用 NAS_IP。
+server:
+    listen_addr: ":8000"
+    websocket_url: "ws://@NAS_IP@:@HOST_PORT@/xiaozhi/v1/"
+protocol:
+    ws_path: "/xiaozhi/v1/"
+    ota_path: "/xiaozhi/ota/"
+capabilities:
+    asr:
+        provider: sherpa-http
+        sample_rate: 16000
+        language: zh
+        url: "http://127.0.0.1:8001/transcribe"
+    llm:
+        provider: openai
+        base_url: "@LLM_BASE_URL@"
+        model: "@LLM_MODEL@"
+        api_key_env: XIAOZHI_LLM_API_KEY
+    tts:
+        provider: http
+        url: "http://127.0.0.1:8002/tts"
+        voice: "@TTS_VOICE@"
+tools:
+    enabled: ["music_play", "get_time", "get_weather"]
+session:
+    memory_turns: 10
+audio:
+    codec: noop
+history:
+    file: "data/history.jsonl"
+    max_records: 1000
+music:
+    source_url: "http://127.0.0.1:8010"
+    # 设备从这个地址拉音乐流，必须是 NAS 的局域网 IP + 映射端口，不能是 127.0.0.1
+    play_base_url: "http://@NAS_IP@:@HOST_PORT@"
+    quality: "128k"
+    cache_ttl_min: 30
+weather:
+    provider: qweather
+    api_host: my2k5rcqam.re.qweatherapi.com # 申请后填和风独立 API Host
+    api_key: ""
+    api_key_env: QWEATHER_API_KEY
+    auth: key
+    key_id: ""
+    developer_id: ""
+    project_id: ""
+    private_key: ""
+    default_city: 深圳
+    timezone: Asia/Shanghai
