@@ -47,6 +47,18 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from singleton import acquire_singleton
 from urllib.parse import urlparse
 
+# 重量级依赖在进程启动阶段一次性加载，而不是首次合成时才 import。
+# 否则 PyAV / ffmpeg / edge-tts 的首次 import 开销会被算进用户首句延迟。
+# try/except 兜底：依赖缺失时服务仍能启动，函数内的惰性 import 会在首次
+# 合成时重试并给出明确错误，不会让整个服务起不来。
+try:
+    import aiohttp
+    import av
+    import edge_tts
+    import imageio_ffmpeg
+except Exception as _e:
+    print(f"[tts] 重量级依赖预加载失败（首次合成时重试）: {_e}", flush=True)
+
 VOICE = os.getenv("TTS_VOICE", "zh-CN-XiaoxiaoNeural")
 RATE = os.getenv("TTS_RATE", "+0%")
 VOLUME = os.getenv("TTS_VOLUME", "+0%")
@@ -96,6 +108,7 @@ def _mp3_to_opus_frames(mp3_bytes: bytes) -> list[bytes]:
     if not mp3_bytes:
         return []
 
+    t0 = time.perf_counter()
     with tempfile.TemporaryDirectory() as td:
         mp3_path = os.path.join(td, "in.mp3")
         ogg_path = os.path.join(td, "out.opus")
@@ -121,7 +134,10 @@ def _mp3_to_opus_frames(mp3_bytes: bytes) -> list[bytes]:
         cap.close()
 
     # 首帧是 opus 头信息（8 字节），不是音频帧，丢弃；跳过空帧。
-    return [p for p in packets[1:] if len(p) > 3]
+    frames = [p for p in packets[1:] if len(p) > 3]
+    print(f"[tts] MP3→Opus 转码 {len(frames)} 帧 耗时 "
+          f"{int((time.perf_counter()-t0)*1000)}ms", flush=True)
+    return frames
 
 
 def _fetch_audio(url: str, max_bytes: int = 24 * 1024 * 1024,
@@ -365,6 +381,23 @@ def synthesize(text: str, voice: str) -> list[bytes]:
     return _mp3_to_opus_frames(mp3)
 
 
+def warmup():
+    """服务启动后主动跑一次完整合成链路，把冷启动开销从用户首句转移走。
+
+    依次预热三笔一次性开销：WS 建连 + edge-tts 子模块 import + ffmpeg/PyAV
+    转码。预热失败不阻断服务启动——让它降级为「首句较慢」，总比服务起不来好。
+    """
+    text = os.getenv("TTS_WARMUP_TEXT", "你好")
+    t0 = time.perf_counter()
+    try:
+        n = len(synthesize(text, VOICE))
+        print(f"[tts] 预热完成：{n} 帧，耗时 "
+              f"{int((time.perf_counter()-t0)*1000)}ms（长连接已就绪）", flush=True)
+    except Exception as e:
+        print(f"[tts] 预热失败（不影响启动，首句可能较慢）: "
+              f"{type(e).__name__}: {e}", flush=True)
+
+
 class Handler(BaseHTTPRequestHandler):
     def _json(self, status: int, obj: dict):
         body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
@@ -470,4 +503,5 @@ if __name__ == "__main__":
     print(f"[tts] edge-tts 服务启动: http://{LISTEN}:{PORT}/tts")
     print(f"[tts] voice={VOICE} rate={RATE} volume={VOLUME} pitch={PITCH}")
     print(f"[tts] sample_rate={SAMPLE_RATE} frame_ms={FRAME_MS}")
+    warmup()
     ThreadingHTTPServer((LISTEN, PORT), Handler).serve_forever()
