@@ -5,16 +5,20 @@
 设计说明：
   - Go 内核保持纯 Go 单二进制：Edge TTS 依赖微软私有 WebSocket 协议，
     无稳定 Go 库；本项目此前约定的方案就是把 TTS 做成 HTTP 外挂服务。
-  - 本服务用 edge-tts 合成 MP3，再用 av（自带 FFmpeg）解码重采样为
-    16kHz 单声道 PCM，编码成 Opus 帧（默认 60ms/帧）返回。
+  - 支持两种引擎，TTS_ENGINE 切换（默认 edge）：
+      edge  = edge-tts 合成 MP3 → av/ffmpeg 解码重采样 → 60ms Opus 帧
+      local = sherpa-onnx + Matcha 本地合成 → 重采样 → 60ms Opus 帧（离线、免外网）
   - 响应用 JSON 帧数组（与 ASR 的 opus_frames 协议一致），帧边界明确；
     Opus 是变长帧，绝不能把多帧拼成一块下发，否则设备端解码失败。
+  - 另有流式端点 /tts/stream（NDJSON，逐帧推送），供支持流式的内核使用；
+    每帧一行 {"frame": "base64-opus-frame"}，最后一行 {"done": true}。
 
 接口：
-  POST /tts      body {"text": "...", "voice": "zh-CN-XiaoxiaoNeural"}
-                 resp {"ok": true, "frames": ["base64-opus-frame", ...],
-                       "sample_rate": 16000, "voice": "..."}
-  GET  /healthz  resp {"ok": true, "engine": "edge-tts", "voice": "..."}
+  POST /tts         body {"text": "...", "voice": "..."}
+                    resp {"ok": true, "frames": ["base64-opus-frame", ...], ...}
+  POST /tts/stream  body {"text": "...", "voice": "..."}
+                    resp NDJSON 流：每行 {"frame": "..."}，末行 {"done": true, ...}
+  GET  /healthz     resp {"ok": true, "engine": "...", "voice": "..."}
 
 依赖：
   pip install edge-tts imageio-ffmpeg av numpy
@@ -30,6 +34,9 @@
   TTS_FRAME_MS=60                 每帧时长（毫秒）
   TTS_LISTEN=0.0.0.0
   TTS_PORT=8002
+  TTS_ENGINE=edge|local            引擎选择，默认 edge
+  TTS_LOCAL_MODEL_DIR=./models/matcha-zh   本地引擎模型目录
+  TTS_LOCAL_THREADS=2              本地引擎 onnxruntime 线程数
 """
 
 import asyncio
@@ -58,6 +65,14 @@ try:
     import imageio_ffmpeg
 except Exception as _e:
     print(f"[tts] 重量级依赖预加载失败（首次合成时重试）: {_e}", flush=True)
+
+# 引擎选择：edge（微软在线，默认）| local（sherpa-onnx Matcha，离线）
+ENGINE = os.getenv("TTS_ENGINE", "edge").lower()
+if ENGINE not in ("edge", "local"):
+    print(f"[tts] 未知 TTS_ENGINE={ENGINE}，回退到 edge", flush=True)
+    ENGINE = "edge"
+# 本地引擎模块：延迟导入，edge 模式下不加载 sherpa-onnx，避免无谓开销
+_local = None
 
 VOICE = os.getenv("TTS_VOICE", "zh-CN-XiaoxiaoNeural")
 RATE = os.getenv("TTS_RATE", "+0%")
@@ -336,6 +351,17 @@ def is_speakable(text: str) -> bool:
 
 
 def synthesize(text: str, voice: str) -> list[bytes]:
+    """合成文字 → Opus 帧数组（引擎由 TTS_ENGINE 决定）。"""
+    if ENGINE == "local":
+        global _local
+        if _local is None:
+            import tts_local_engine as _local_mod
+            _local = _local_mod
+        return _local.synthesize(text, voice)
+    return _synthesize_edge(text, voice)
+
+
+def _synthesize_edge(text: str, voice: str) -> list[bytes]:
     """调用 edge-tts 合成文字，返回 Opus 帧数组。
 
     edge-tts 的微软 websocket 偶发 NoAudioReceived（长进程尤其明显），
@@ -390,9 +416,16 @@ def warmup():
     text = os.getenv("TTS_WARMUP_TEXT", "你好")
     t0 = time.perf_counter()
     try:
-        n = len(synthesize(text, VOICE))
-        print(f"[tts] 预热完成：{n} 帧，耗时 "
-              f"{int((time.perf_counter()-t0)*1000)}ms（长连接已就绪）", flush=True)
+        if ENGINE == "local":
+            global _local
+            if _local is None:
+                import tts_local_engine as _local_mod
+                _local = _local_mod
+            _local.warmup()
+        else:
+            n = len(synthesize(text, VOICE))
+            print(f"[tts] 预热完成：{n} 帧，耗时 "
+                  f"{int((time.perf_counter()-t0)*1000)}ms（长连接已就绪）", flush=True)
     except Exception as e:
         print(f"[tts] 预热失败（不影响启动，首句可能较慢）: "
               f"{type(e).__name__}: {e}", flush=True)
@@ -407,18 +440,44 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _start_ndjson(self, engine: str):
+        """开启 NDJSON 流式响应（chunked 传输，逐行推送）。"""
+        self.send_response(200)
+        self.send_header("Content-Type", "application/x-ndjson; charset=utf-8")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("X-TTS-Engine", engine)
+        self.send_header("Transfer-Encoding", "chunked")
+        self.end_headers()
+
+    def _ndjson_line(self, obj: dict):
+        """写一个 NDJSON 行（chunked 编码）。客户端可逐行解析。"""
+        line = json.dumps(obj, ensure_ascii=False).encode("utf-8") + b"\n"
+        self.wfile.write(f"{len(line):X}\r\n".encode("ascii"))
+        self.wfile.write(line)
+        self.wfile.write(b"\r\n")
+        self.wfile.flush()
+
+    def _end_ndjson(self):
+        self.wfile.write(b"0\r\n\r\n")
+        self.wfile.flush()
+
     def do_GET(self):
         path = urlparse(self.path).path
         if path == "/healthz":
-            self._json(200, {"ok": True, "engine": "edge-tts", "voice": VOICE,
-                             "sample_rate": SAMPLE_RATE, "frame_ms": FRAME_MS,
-                             "reuse": REUSE, "sessions": len(_SESSIONS)})
+            info = {"ok": True, "engine": ("sherpa-onnx+matcha" if ENGINE == "local"
+                                           else "edge-tts"),
+                    "voice": VOICE, "sample_rate": SAMPLE_RATE,
+                    "frame_ms": FRAME_MS, "engine_key": ENGINE}
+            if ENGINE == "edge":
+                info["reuse"] = REUSE
+                info["sessions"] = len(_SESSIONS)
+            self._json(200, info)
         else:
             self._json(404, {"ok": False, "error": "not found"})
 
     def do_POST(self):
         path = urlparse(self.path).path
-        if path not in ("/tts", "/music"):
+        if path not in ("/tts", "/tts/stream", "/music"):
             self._json(404, {"ok": False, "error": "not found"})
             return
         try:
@@ -447,16 +506,48 @@ class Handler(BaseHTTPRequestHandler):
                 return
             voice = data.get("voice") or VOICE
             if not is_speakable(text):
-                # 纯标点片段：edge-tts 无法发音，返回空帧让 Go 侧继续下一段。
+                # 纯标点片段：无法发音，返回空帧让 Go 侧继续下一段。
                 print(f"[tts] 跳过纯标点片段: {text!r}", flush=True)
-                self._json(200, {
-                    "ok": True,
-                    "frames": [],
-                    "sample_rate": SAMPLE_RATE,
-                    "voice": voice,
-                    "skipped": True,
-                })
+                if path == "/tts/stream":
+                    self._start_ndjson(ENGINE)
+                    self._ndjson_line({"done": True, "skipped": True,
+                                       "sample_rate": SAMPLE_RATE, "voice": voice})
+                    self._end_ndjson()
+                else:
+                    self._json(200, {
+                        "ok": True, "frames": [], "sample_rate": SAMPLE_RATE,
+                        "voice": voice, "skipped": True,
+                    })
                 return
+
+            if path == "/tts/stream":
+                # 流式端点：逐帧 NDJSON 推送，客户端可边收边播。
+                # local 引擎走块级流式；edge 引擎无原生流式，整句合成后逐帧发。
+                # 注意：header 一经发出就不能再改状态码，故合成异常必须在流内
+                # 以 {"error":...} 行告知客户端（Go 侧 readStream 会据此终止）。
+                self._start_ndjson(ENGINE)
+                sent = 0
+                try:
+                    if ENGINE == "local":
+                        global _local
+                        if _local is None:
+                            import tts_local_engine as _local_mod
+                            _local = _local_mod
+                        frames_iter = _local.synthesize_stream(text, voice)
+                    else:
+                        frames_iter = iter(synthesize(text, voice))
+                    for frame in frames_iter:
+                        self._ndjson_line({"frame": base64.b64encode(frame).decode("ascii")})
+                        sent += 1
+                    self._ndjson_line({"done": True, "frames": sent,
+                                       "sample_rate": SAMPLE_RATE, "voice": voice})
+                except Exception as stream_err:
+                    traceback.print_exc()
+                    self._ndjson_line({"error": f"{type(stream_err).__name__}: {stream_err}"})
+                finally:
+                    self._end_ndjson()
+                return
+
             frames = synthesize(text, voice)
             self._json(200, {
                 "ok": True,
@@ -500,7 +591,8 @@ if __name__ == "__main__":
     if _port_taken(LISTEN, PORT):
         print(f"[tts] 端口 {PORT} 已有服务在监听，本进程退出（避免双实例抢同一端口）")
         sys.exit(2)
-    print(f"[tts] edge-tts 服务启动: http://{LISTEN}:{PORT}/tts")
+    engine_desc = "sherpa-onnx+Matcha（本地离线）" if ENGINE == "local" else "edge-tts（微软在线）"
+    print(f"[tts] TTS 服务启动: http://{LISTEN}:{PORT}/tts  engine={engine_desc}")
     print(f"[tts] voice={VOICE} rate={RATE} volume={VOLUME} pitch={PITCH}")
     print(f"[tts] sample_rate={SAMPLE_RATE} frame_ms={FRAME_MS}")
     warmup()

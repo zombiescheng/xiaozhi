@@ -1,6 +1,7 @@
 package capability
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/base64"
@@ -20,13 +21,20 @@ import (
 // 符合"能力外置"且以后换 TTS 引擎不动内核。
 //
 // 协议：POST {url}，body {"text": "...", "voice": "..."}
-// 响应（新）：application/json {"ok":true, "frames":["base64-opus-frame", ...]}
-//   frames 是逐帧独立的 Opus 数据——Opus 是变长帧，不能拼成一块下发，
-//   否则设备端无法逐帧解码。本地 tts_http_server.py 即此协议。
-// 响应（旧，兼容）：application/octet-stream 拼接字节流，按 4096 块切片下发。
+// 响应①流式（推荐，url 配 /tts/stream）：application/x-ndjson，逐行：
+//
+//	{"frame":"base64-opus-frame"} ... {"done":true,"frames":N,...}
+//	边读边推 channel，首音不用等整句合成完。
+//
+// 响应②JSON（/tts）：application/json {"ok":true,"frames":[...]}
+//
+//	frames 是逐帧独立的 Opus 数据——Opus 是变长帧，不能拼成一块下发，
+//	否则设备端无法逐帧解码。本地 tts_http_server.py 即此协议。
+//
+// 响应③旧兼容：application/octet-stream 拼接字节流，按 4096 块切片下发。
 type HTTPTTS struct {
-	url   string
-	voice string
+	url    string
+	voice  string
 	client *http.Client
 }
 
@@ -59,6 +67,15 @@ func (t *HTTPTTS) Synthesize(ctx context.Context, text string) (<-chan []byte, e
 		resp.Body.Close()
 		return nil, fmt.Errorf("TTS 返回 %d: %s", resp.StatusCode, string(raw))
 	}
+
+	contentType := resp.Header.Get("Content-Type")
+
+	// 流式协议：NDJSON 逐行 {"frame":"..."}，边读边推，首音不等整句。
+	// 判定条件：响应是 x-ndjson，或 url 以 /stream 结尾。
+	if strings.Contains(contentType, "ndjson") || strings.HasSuffix(t.url, "/stream") {
+		return t.readStream(ctx, resp)
+	}
+
 	// 先读完整响应，判断是新 JSON 帧数组协议还是旧的字节流协议。
 	raw, err := io.ReadAll(resp.Body)
 	resp.Body.Close()
@@ -66,7 +83,6 @@ func (t *HTTPTTS) Synthesize(ctx context.Context, text string) (<-chan []byte, e
 		return nil, fmt.Errorf("读取 TTS 响应: %w", err)
 	}
 
-	contentType := resp.Header.Get("Content-Type")
 	out := make(chan []byte, 32)
 	if strings.Contains(contentType, "json") {
 		var result struct {
@@ -118,6 +134,54 @@ func (t *HTTPTTS) Synthesize(ctx context.Context, text string) (<-chan []byte, e
 	}()
 	return out, nil
 }
+
+// readStream 逐行读 NDJSON 流式响应，边读边推 Opus 帧。
+// 每行形如 {"frame":"base64..."}；末行 {"done":true,"frames":N}。
+// 用独立 goroutine 读取，返回 channel 给 pipeline 消费（接口与非流式一致）。
+func (t *HTTPTTS) readStream(ctx context.Context, resp *http.Response) (<-chan []byte, error) {
+	out := make(chan []byte, 32)
+	go func() {
+		defer close(out)
+		defer resp.Body.Close()
+		scanner := bufio.NewScanner(resp.Body)
+		// Opus 帧 base64 可能较长，放宽单行上限（默认 64K 足够，这里给 1MB 兜底）
+		scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+		for scanner.Scan() {
+			line := bytes.TrimSpace(scanner.Bytes())
+			if len(line) == 0 {
+				continue
+			}
+			var ev struct {
+				Frame string `json:"frame"`
+				Done  bool   `json:"done"`
+				Error string `json:"error"`
+			}
+			if err := json.Unmarshal(line, &ev); err != nil {
+				continue // 跳过无法解析的行，不因单行坏数据中断整段音频
+			}
+			if ev.Error != "" {
+				return
+			}
+			if ev.Done {
+				return
+			}
+			if ev.Frame == "" {
+				continue
+			}
+			frame, err := base64.StdEncoding.DecodeString(ev.Frame)
+			if err != nil {
+				continue
+			}
+			select {
+			case out <- frame:
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+	return out, nil
+}
+
 func (t *HTTPTTS) Close() error { return nil }
 
 var _ TTS = (*HTTPTTS)(nil)
