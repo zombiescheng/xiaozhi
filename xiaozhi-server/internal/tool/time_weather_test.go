@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/local/xiaozhi-server/internal/session"
 	"github.com/local/xiaozhi-server/internal/weather"
@@ -51,7 +52,12 @@ func (stubProvider) Query(ctx context.Context, loc weather.Location, forecast bo
 		Current: weather.Current{Text: "多云", Temp: "24", FeelsLike: "26", Humidity: "62", WindDir: "东南风", WindScale: "2"},
 	}
 	if forecast {
-		r.Daily = []weather.Daily{{Date: "2026-12-12", TextDay: "晴", TempMin: "18", TempMax: "26"}}
+		now := time.Now()
+		r.Daily = []weather.Daily{
+			{Date: now.Format("2006-01-02"), TextDay: "晴", TempMin: "18", TempMax: "26"},
+			{Date: now.AddDate(0, 0, 1).Format("2006-01-02"), TextDay: "小雨", TempMin: "14", TempMax: "21"},
+			{Date: now.AddDate(0, 0, 2).Format("2006-01-02"), TextDay: "小雨", TempMin: "14", TempMax: "21"},
+		}
 	}
 	return r, nil
 }
@@ -67,7 +73,7 @@ func TestWeatherTool(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"北京", "多云", "24度", "体感26度", "东南风2级", "湿度62%", "未来三天"}
+	want := []string{"北京", "多云", "24度", "体感26度", "东南风2级", "湿度62%", "未来三天", "今天(", "明天(", "后天("}
 	for _, w := range want {
 		if !strings.Contains(res.Content, w) {
 			t.Fatalf("播报缺少 %q: %s", w, res.Content)

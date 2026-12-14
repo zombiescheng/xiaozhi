@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/local/xiaozhi-server/internal/session"
 	"github.com/local/xiaozhi-server/internal/weather"
@@ -63,7 +64,8 @@ func NewWeatherToolAlways(holder *ProviderHolder, locator *weather.IPLocator) To
 func (t *weatherTool) Name() string { return "get_weather" }
 func (t *weatherTool) Description() string {
 	return "查询某个城市当前的天气情况（温度、天气现象、风力湿度，可含未来三天预报）。" +
-		"当用户问'今天天气怎么样''热不热''下雨吗''气温多少''未来几天天气'时调用。" +
+		"当用户问'今天天气怎么样''热不热''下雨吗''气温多少'时调用。" +
+		"用户问'明天/后天天气''未来几天''这周天气'时必须传 forecast=true，否则只返回当前天气。" +
 		"用户没说城市时传空 city，会自动按当前位置定位。"
 }
 func (t *weatherTool) InputSchema() map[string]any {
@@ -166,6 +168,14 @@ func buildWeatherSpeech(r *weather.Report) string {
 
 	if len(r.Daily) > 0 {
 		b.WriteString("未来三天：")
+		// 只给 12-16 这种日期，模型不知道「今天」是哪天，问「明天天气」时会
+		// 把 12-15 当成明天。这里显式标出今天/明天/后天，日期作为补充。
+		now := time.Now()
+		dayNames := map[string]string{
+			now.Format("2006-01-02"):                 "今天",
+			now.AddDate(0, 0, 1).Format("2006-01-02"): "明天",
+			now.AddDate(0, 0, 2).Format("2006-01-02"): "后天",
+		}
 		for i, d := range r.Daily {
 			if i >= 3 {
 				break
@@ -173,11 +183,16 @@ func buildWeatherSpeech(r *weather.Report) string {
 			if i > 0 {
 				b.WriteString("；")
 			}
-			day := d.Date
-			if len(day) >= 5 {
-				day = day[5:] // 截掉年份，如 12-12
+			if name, ok := dayNames[d.Date]; ok {
+				b.WriteString(name)
+				if len(d.Date) >= 5 {
+					b.WriteString("(" + d.Date[5:] + ")")
+				}
+			} else if len(d.Date) >= 5 {
+				b.WriteString(d.Date[5:]) // 非今明后三天时只显示 12-17
+			} else {
+				b.WriteString(d.Date)
 			}
-			b.WriteString(day)
 			b.WriteString(d.TextDay)
 			b.WriteString("，")
 			b.WriteString(d.TempMin)

@@ -948,7 +948,9 @@ func splitAfterLast(s, set string) (head, rest string, ok bool) {
 // 因此这里丢弃长历史，只保留标准的两条消息：assistant(tool_calls) + tool(tool_call_id)，
 // 让模型明确知道这是工具返回的准确结果。只带这一对，不带几十条历史，首字仍是 3-5s。
 func buildToolBroadcastMessages(userText string, calls []capability.ToolCall, toolContents []string) []capability.Message {
-	sys := "你是小智，语音助手。工具返回的是系统查询到的准确信息，请照实复述，" +
+	// 带上当天日期，模型才能把工具结果里的「12-16」正确对应到用户问的「明天」。
+	sys := "你是小智，语音助手。今天是" + time.Now().Format("2006年1月2日") + "。" +
+		"工具返回的是系统查询到的准确信息，请照实复述，" +
 		"用一句自然、口语化的中文保留全部关键信息（时间、地点、数值、天气现象等），" +
 		"不要编造，不要添加额外解释，只输出复述后的这一句话。"
 	if len(toolContents) == 0 {
@@ -976,6 +978,7 @@ func buildToolBroadcastMessages(userText string, calls []capability.ToolCall, to
 
 func buildMessages(sess *session.Context, current, speakerID string) []capability.Message {
 	sys := "你是小智，一个简洁友好的语音助手。回答尽量口语化、简短。"
+	sys += fmt.Sprintf("今天是%s。", time.Now().Format("2006年1月2日"))
 	// 工具使用约定：不写清楚，模型就只是嘴上答应「这就给你播放」而根本不调用工具，
 	// 设备端收不到 play_url 帧，表现就是「说了但没声音」。
 	sys += "你有点歌能力。当用户说「播放/放一首/来一首/我想听 XX」时，必须调用 music_play 工具，" +
