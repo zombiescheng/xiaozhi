@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"sort"
 	"strings"
@@ -81,19 +82,25 @@ func (l *OpenAILLM) Chat(ctx context.Context, req ChatRequest) (<-chan ChatChunk
 
 	// 调用日志：从发出请求前开始计时，响应头/首字/总耗时分别打点。
 	// 记录的是最终发给供应商的 JSON 原文，排查「润色轮请求到底带了什么」时最直观。
-	rec := llmlog.Entry{
-		ID:        llmlog.NewID(),
-		StartedAt: time.Now(),
-		Source:    req.Source,
-		SessionID: req.SessionID,
-		Round:     req.Round,
-		Model:     l.model,
-		BaseURL:   l.baseURL,
-		Status:    "ok",
+	// 重试时每次尝试各记一条（Round 相同，Attempt 不同），便于对比两次网关耗时。
+	newRec := func(attempt int) llmlog.Entry {
+		source := req.Source
+		if source == "" {
+			source = "unknown"
+		}
+		return llmlog.Entry{
+			ID:        llmlog.NewID(),
+			StartedAt: time.Now(),
+			Source:    source,
+			SessionID: req.SessionID,
+			Round:     req.Round,
+			Attempt:   attempt,
+			Model:     l.model,
+			BaseURL:   l.baseURL,
+			Status:    "ok",
+		}
 	}
-	if rec.Source == "" {
-		rec.Source = "unknown"
-	}
+	rec := newRec(1)
 
 	msgs := make([]oaiMessage, 0, len(req.Messages))
 	for _, m := range req.Messages {
@@ -145,10 +152,41 @@ func (l *OpenAILLM) Chat(ctx context.Context, req ChatRequest) (<-chan ChatChunk
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("Authorization", "Bearer "+l.apiKey)
-	resp, err := l.client.Do(httpReq)
-	if err != nil {
-		llmLogFail(&rec, err.Error())
-		return nil, fmt.Errorf("调用 LLM: %w", err)
+
+	// 第一轮（带工具、决定了能否进入工具链）对网关「等响应头超时」重试一次。
+	// 实测中转网关带 tools 的请求响应头 6-25s 剧烈抖动，15s 会误杀相当一部分；
+	// 换一条新连接重发，大概率落在快的一次。第二轮润色有 8s 硬超时 + 兜底播报，
+	// 不重试（重试只会拖长用户听到结果的时间）。
+	maxAttempts := 1
+	if req.Round == 1 {
+		maxAttempts = 2
+	}
+	var resp *http.Response
+	for attempt := 1; attempt <= maxAttempts; attempt++ {
+		if attempt > 1 {
+			// 换连接：关闭空闲 keep-alive，避免复用那条可能已被网关单方面关闭的连接。
+			l.client.CloseIdleConnections()
+			rec = newRec(attempt)
+			// 重建 request body（第一次 Do 已读走 bytes.Reader）。
+			httpReq, err = http.NewRequestWithContext(ctx, http.MethodPost, l.baseURL+"/chat/completions", bytes.NewReader(body))
+			if err != nil {
+				llmLogFail(&rec, "重建重试请求: "+err.Error())
+				return nil, fmt.Errorf("构造 LLM 重试请求: %w", err)
+			}
+			httpReq.Header.Set("Content-Type", "application/json")
+			httpReq.Header.Set("Authorization", "Bearer "+l.apiKey)
+			log.Printf("[llm] 会话 %s 首轮响应头超时，换连接重试（attempt=%d）", req.SessionID, attempt)
+		}
+		resp, err = l.client.Do(httpReq)
+		if err == nil {
+			break
+		}
+		// 只有「等响应头超时」才值得重试；context 取消（用户打断）等非超时错误立即返回。
+		if attempt >= maxAttempts || ctx.Err() != nil || !isHeaderTimeout(err) {
+			llmLogFail(&rec, err.Error())
+			return nil, fmt.Errorf("调用 LLM: %w", err)
+		}
+		llmLogFail(&rec, err.Error()) // 第一次尝试记为 error，第二次单独一条
 	}
 	// 响应头到手才算建连/网关排队结束，这段耗时是第二轮卡顿的关键指标。
 	rec.HeadersMS = time.Since(rec.StartedAt).Milliseconds()
@@ -162,6 +200,15 @@ func (l *OpenAILLM) Chat(ctx context.Context, req ChatRequest) (<-chan ChatChunk
 
 	go l.consumeSSE(ctx, resp, out, &rec)
 	return out, nil
+}
+
+// isHeaderTimeout 判断是否为「等响应头超时」——这是中转网关的特有失败模式，
+// 重试换连接才有意义；其它错误（连接拒绝、DNS、用户打断）重试无益。
+func isHeaderTimeout(err error) bool {
+	if err == nil {
+		return false
+	}
+	return strings.Contains(err.Error(), "timeout awaiting response headers")
 }
 
 // llmLogFail 记录「还没拿到流就失败」的调用（超时、非 200、构造请求失败等）。

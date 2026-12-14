@@ -27,7 +27,8 @@ type Entry struct {
 	StartedAt    time.Time       `json:"started_at"`
 	Source       string          `json:"source"` // pipeline / admin-test
 	SessionID    string          `json:"session_id"`
-	Round        int             `json:"round"` // 1=带工具的首轮，2=工具结果润色
+	Round        int             `json:"round"`   // 1=带工具的首轮，2=工具结果润色
+	Attempt      int             `json:"attempt"` // 第几次尝试（首轮超时换连接重试时会 >1）
 	Model        string          `json:"model"`
 	BaseURL      string          `json:"base_url"`
 	Status       string          `json:"status"` // ok / error / canceled
@@ -58,6 +59,13 @@ var (
 
 // Default 返回全局默认日志缓冲。
 func Default() *Store { return defaultStore }
+
+// DefaultStoreForTest 临时替换全局缓冲并返回旧值，供测试隔离使用。
+func DefaultStoreForTest(s *Store) *Store {
+	old := defaultStore
+	defaultStore = s
+	return old
+}
 
 // New 创建容量为 capacity 的缓冲。
 func New(capacity int) *Store {

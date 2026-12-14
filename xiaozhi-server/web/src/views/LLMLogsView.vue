@@ -215,7 +215,7 @@ onUnmounted(() => {
             <td class="mono">{{ fmtTime(e.started_at) }}</td>
             <td>
               <span class="pill soft">{{ sourceLabel(e.source) }}</span>
-              <div class="sub">{{ roundLabel(e.round) }}</div>
+              <div class="sub">{{ roundLabel(e.round) }}<span v-if="e.attempt > 1"> · 重试×{{ e.attempt - 1 }}</span></div>
             </td>
             <td class="mono sub">{{ short(e.session_id || '—', 12) }}</td>
             <td><span class="pill" :class="statusClass(e.status)">{{ e.status }}</span></td>
@@ -251,6 +251,7 @@ onUnmounted(() => {
           <div><span>首字</span><b :class="durClass(detail.first_chunk_ms)">{{ fmtMS(detail.first_chunk_ms) }}</b></div>
           <div><span>总耗时</span><b :class="durClass(detail.total_ms)">{{ fmtMS(detail.total_ms) }}</b></div>
           <div><span>finish_reason</span><b>{{ detail.finish_reason || '—' }}</b></div>
+          <div v-if="detail.attempt > 1"><span>尝试次数</span><b>第 {{ detail.attempt }} 次（重试 {{ detail.attempt - 1 }} 次）</b></div>
         </div>
 
         <div class="blocks">
