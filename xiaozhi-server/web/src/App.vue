@@ -9,6 +9,7 @@ import HistoryView from './views/HistoryView.vue'
 import PerformanceView from './views/PerformanceView.vue'
 import MusicView from './views/MusicView.vue'
 import WeatherView from './views/WeatherView.vue'
+import TTSView from './views/TTSView.vue'
 import ConfigView from './views/ConfigView.vue'
 import DiagView from './views/DiagView.vue'
 import LogsView from './views/LogsView.vue'
@@ -22,6 +23,7 @@ const nav = [
   { key: 'performance', label: '性能分析', icon: '◫', comp: PerformanceView },
   { key: 'music', label: '音源与音乐', icon: '♫', comp: MusicView },
   { key: 'weather', label: '天气与报时', icon: '☼', comp: WeatherView },
+  { key: 'tts', label: '语音合成', icon: '◖', comp: TTSView },
   { key: 'config', label: '系统配置', icon: '⚙', comp: ConfigView },
   { key: 'diag', label: '链路诊断', icon: '◎', comp: DiagView },
   { key: 'logs', label: '运行日志', icon: '▤', comp: LogsView },
