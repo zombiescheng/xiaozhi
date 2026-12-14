@@ -32,7 +32,7 @@ capabilities:
         voice: zh-CN-XiaoxiaoNeural
         # 当前 TTS 引擎/模型，可在后台「语音合成」页运行时切换；
         # 取值 edge 或 local/<模型目录名>（如 local/matcha-zh）。启动时读取。
-        engine: local/matcha-zh
+        engine: edge
 tools:
     # 自检：报时可立刻验证；天气需配 weather.api_host + key 才会注册
     enabled: ["music_play", "get_time", "get_weather"]

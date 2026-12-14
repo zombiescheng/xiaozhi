@@ -358,8 +358,10 @@ const (
 	echoMinOverlap = 0.7
 	// toolBroadcastTimeout 工具结果二次播报的 LLM 等待上限。
 	// 天气/时间等工具结果本身已是完整播报文本，第二轮只做口语润色；
-	// 网关偶发卡在 awaiting headers（实测曾卡满 60s），超时即走兜底播报。
-	toolBroadcastTimeout = 5 * time.Second
+	// 网关对「长历史 + tool_calls 回灌」推理首字实测 7-15s、偶发卡满 60s。
+	// 第二轮已改为丢弃历史的轻量润色（首字 3-5s），8s 足够覆盖并留余量；
+	// 超时即走兜底播报原生工具结果，用户不会长久静默。
+	toolBroadcastTimeout = 8 * time.Second
 )
 
 // OnAbort 打断：取消当前会话正在跑的对话 goroutine，停止 TTS。
@@ -646,7 +648,11 @@ func (p *Pipeline) Run(parent context.Context, sess *session.Context, audioIn []
 	for round := 0; round < 2; round++ {
 		req := capability.ChatRequest{Messages: messages, Tools: toolSpecs, SpeakerID: speakerID}
 		if round > 0 {
+			// 第二轮只做口语润色：丢弃长历史，用精简消息。
+			// 网关对长历史+tool_calls 回灌推理首字 7-15s，精简后 3-5s。
+			// toolContent 此时已是工具返回的完整播报文本。
 			req.Tools = nil
+			req.Messages = buildToolBroadcastMessages(text, toolContent)
 		}
 		llmStart := time.Now()
 		// 第一轮用整轮 ctx（可被用户打断）；第二轮「工具结果播报」只做口语润色，
@@ -923,6 +929,26 @@ func splitAfterLast(s, set string) (head, rest string, ok bool) {
 
 // buildMessages 组装 system prompt + 历史 + 当前问题。
 // speaker_id 为空时不注入身份句——单人场景行为与无插槽时完全一致。
+// buildToolBroadcastMessages 构造第二轮「工具结果播报」用的精简消息。
+//
+// 背景：实测网关（gpt-6-sol 中转）对「几十条历史 + assistant(tool_calls) + tool 回灌」
+// 这类长上下文，推理首字要 7-15s，偶尔 >20s 直接超时；而工具结果（天气/时间）本身
+// 已经是完整可读的播报文本，第二轮只是做口语润色。为此丢弃全部历史，只保留：
+//
+//	精简 system（只要求把工具结果口语化复述）+ 当前 user + 工具结果。
+//
+// 实测首字从 7-15s 降到 3-5s，润色效果保留；失败仍有兜底播报兜住。
+func buildToolBroadcastMessages(userText, toolContent string) []capability.Message {
+	sys := "你是小智，语音助手。把工具查询到的结果用一句自然、口语化的中文复述出来，" +
+		"保留全部关键信息（时间、地点、数值、天气现象等），不要编造、不要添加额外解释，" +
+		"只输出复述后的这一句话。"
+	return []capability.Message{
+		{Role: "system", Content: sys},
+		{Role: "user", Content: userText},
+		{Role: "assistant", Content: toolContent},
+	}
+}
+
 func buildMessages(sess *session.Context, current, speakerID string) []capability.Message {
 	sys := "你是小智，一个简洁友好的语音助手。回答尽量口语化、简短。"
 	// 工具使用约定：不写清楚，模型就只是嘴上答应「这就给你播放」而根本不调用工具，
