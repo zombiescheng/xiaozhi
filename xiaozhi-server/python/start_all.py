@@ -88,12 +88,48 @@ def load_env(path):
     return values
 
 
+def read_tts_engine(cfg_path):
+    """从 config.yaml 读 capabilities.tts.engine（轻量文本解析，不引入 yaml 依赖）。
+
+    只认 tts 段内的 engine 行，避免误读 llm 段的字段。
+    """
+    try:
+        in_tts = False
+        tts_indent = None
+        with open(cfg_path, "r", encoding="utf-8") as f:
+            for line in f:
+                stripped = line.strip()
+                if not stripped or stripped.startswith("#"):
+                    continue
+                indent = len(line) - len(line.lstrip())
+                if stripped.startswith("tts:"):
+                    in_tts = True
+                    tts_indent = indent
+                    continue
+                if in_tts and indent <= tts_indent and not stripped.startswith("-"):
+                    in_tts = False
+                if in_tts and stripped.startswith("engine:"):
+                    val = stripped.split(":", 1)[1].strip().strip('"\'')
+                    return val or ""
+    except Exception:
+        pass
+    return ""
+
+
 def build_env():
     env = os.environ.copy()
     # 各 run-*.bat 都清代理，否则本地 LLM 网关/网易云会被代理拦成 403
     for key in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "ALL_PROXY", "all_proxy"):
         env.pop(key, None)
     env.update(load_env(os.path.join(ROOT, ".env")))
+    # 固定 ffmpeg 绝对路径：imageio_ffmpeg 在子进程里偶发探测失败，
+    # 显式注入后 tts_local_engine.ffmpeg_exe() 直接用它，避免 Opus 合成 500。
+    if not env.get("IMAGEIO_FFMPEG_EXE"):
+        import glob
+        cands = glob.glob(os.path.join(ROOT, ".venv", "Lib", "site-packages",
+                                       "imageio_ffmpeg", "binaries", "ffmpeg*"))
+        if cands:
+            env["IMAGEIO_FFMPEG_EXE"] = cands[0]
     return env
 
 
@@ -157,6 +193,12 @@ def main():
         "TTS_LISTEN": "127.0.0.1",
         "TTS_PORT": "8002",
     })
+    # 后台「语音合成」页切换的引擎写回 config.yaml 后，重启也要保持。
+    # 从 config.test.yaml 读 capabilities.tts.engine，覆盖 .env 里的旧 TTS_ENGINE。
+    cfg_engine = read_tts_engine(os.path.join(ROOT, "configs", "config.test.yaml"))
+    if cfg_engine:
+        tts_env["TTS_ENGINE"] = cfg_engine
+        emit("管理", f"[TTS] 从配置读取引擎: {cfg_engine}")
 
     services = [
         ("音源", 8010, "/healthz", [node, "server.mjs"], os.path.join(ROOT, "music-source")),

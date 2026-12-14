@@ -119,8 +119,17 @@ type ProviderConfig struct {
 	APIKeyEnv  string `yaml:"api_key_env"` // API key 所在环境变量名（兼容旧方式）
 	APIKey     string `yaml:"api_key"`     // 管理台保存的 key（优先于环境变量，本地明文存储）
 	Voice      string `yaml:"voice"`       // TTS 音色
+	Engine     string `yaml:"engine"`      // TTS 引擎/模型 id（edge 或 local/<dir>）
 	URL        string `yaml:"url"`         // 通用 HTTP 端点（ASR/TTS http provider）
 	Language   string `yaml:"language"`    // ASR 语言提示
+}
+
+// EngineName 返回 TTS 引擎 id，未配置时默认 edge。
+func (p ProviderConfig) EngineName() string {
+	if p.Engine != "" {
+		return p.Engine
+	}
+	return "edge"
 }
 
 // AsMap 转成 capability.Config（map[string]any），供能力插件 Init 使用。
@@ -252,6 +261,44 @@ func UpdateLLM(path string, p ProviderConfig) error {
 	setScalar(llmNode, "base_url", p.BaseURL)
 	setScalar(llmNode, "model", p.Model)
 	setScalar(llmNode, "api_key", p.APIKey)
+	out, err := yaml.Marshal(&doc)
+	if err != nil {
+		return fmt.Errorf("序列化配置: %w", err)
+	}
+	if err := os.WriteFile(path, out, 0644); err != nil {
+		return fmt.Errorf("写入配置 %s: %w", path, err)
+	}
+	return nil
+}
+
+// UpdateTTS 只更新 config.yaml 中 capabilities.tts 的 engine/voice 字段，
+// 保留其它内容与注释。engine 形如 "edge" 或 "local/matcha-zh"。
+func UpdateTTS(path, engine, voice string) error {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return fmt.Errorf("读取配置 %s: %w", path, err)
+	}
+	var doc yaml.Node
+	if err := yaml.Unmarshal(b, &doc); err != nil {
+		return fmt.Errorf("解析配置 %s: %w", path, err)
+	}
+	if len(doc.Content) == 0 {
+		return fmt.Errorf("配置 %s 为空", path)
+	}
+	capsNode := mapChild(doc.Content[0], "capabilities")
+	if capsNode == nil {
+		return fmt.Errorf("配置 %s 缺少 capabilities 段", path)
+	}
+	ttsNode := mapChild(capsNode, "tts")
+	if ttsNode == nil {
+		return fmt.Errorf("配置 %s 缺少 capabilities.tts 段", path)
+	}
+	if engine != "" {
+		setScalar(ttsNode, "engine", engine)
+	}
+	if voice != "" {
+		setScalar(ttsNode, "voice", voice)
+	}
 	out, err := yaml.Marshal(&doc)
 	if err != nil {
 		return fmt.Errorf("序列化配置: %w", err)

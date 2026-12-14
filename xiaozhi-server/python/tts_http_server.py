@@ -66,13 +66,14 @@ try:
 except Exception as _e:
     print(f"[tts] 重量级依赖预加载失败（首次合成时重试）: {_e}", flush=True)
 
-# 引擎选择：edge（微软在线，默认）| local（sherpa-onnx Matcha，离线）
+# 引擎注册表：运行时可切换 edge / 各个本地模型。
+# TTS_ENGINE 仍是启动时的默认引擎（兼容旧配置），值可以是：
+#   edge  /  local  /  local/<dir_name>
+# 启动后通过 POST /engine/activate 切换，无需重启。
 ENGINE = os.getenv("TTS_ENGINE", "edge").lower()
-if ENGINE not in ("edge", "local"):
-    print(f"[tts] 未知 TTS_ENGINE={ENGINE}，回退到 edge", flush=True)
-    ENGINE = "edge"
-# 本地引擎模块：延迟导入，edge 模式下不加载 sherpa-onnx，避免无谓开销
-_local = None
+
+# 引擎注册表（在 main 初始化；Handler 请求时已就绪）
+REGISTRY = None
 
 VOICE = os.getenv("TTS_VOICE", "zh-CN-XiaoxiaoNeural")
 RATE = os.getenv("TTS_RATE", "+0%")
@@ -130,7 +131,8 @@ def _mp3_to_opus_frames(mp3_bytes: bytes) -> list[bytes]:
         with open(mp3_path, "wb") as f:
             f.write(mp3_bytes)
 
-        exe = imageio_ffmpeg.get_ffmpeg_exe()
+        import tts_local_engine as _le
+        exe = _le.ffmpeg_exe()
         cmd = [
             exe, "-y", "-hide_banner", "-loglevel", "error",
             "-i", mp3_path,
@@ -351,14 +353,8 @@ def is_speakable(text: str) -> bool:
 
 
 def synthesize(text: str, voice: str) -> list[bytes]:
-    """合成文字 → Opus 帧数组（引擎由 TTS_ENGINE 决定）。"""
-    if ENGINE == "local":
-        global _local
-        if _local is None:
-            import tts_local_engine as _local_mod
-            _local = _local_mod
-        return _local.synthesize(text, voice)
-    return _synthesize_edge(text, voice)
+    """合成文字 → Opus 帧数组（引擎由注册表的当前激活项决定）。"""
+    return REGISTRY.synthesize(text, voice)
 
 
 def _synthesize_edge(text: str, voice: str) -> list[bytes]:
@@ -408,27 +404,11 @@ def _synthesize_edge(text: str, voice: str) -> list[bytes]:
 
 
 def warmup():
-    """服务启动后主动跑一次完整合成链路，把冷启动开销从用户首句转移走。
+    """服务启动后预热当前引擎，把冷启动开销从用户首句转移走。
 
-    依次预热三笔一次性开销：WS 建连 + edge-tts 子模块 import + ffmpeg/PyAV
-    转码。预热失败不阻断服务启动——让它降级为「首句较慢」，总比服务起不来好。
+    预热失败不阻断服务启动——降级为「首句较慢」总比服务起不来好。
     """
-    text = os.getenv("TTS_WARMUP_TEXT", "你好")
-    t0 = time.perf_counter()
-    try:
-        if ENGINE == "local":
-            global _local
-            if _local is None:
-                import tts_local_engine as _local_mod
-                _local = _local_mod
-            _local.warmup()
-        else:
-            n = len(synthesize(text, VOICE))
-            print(f"[tts] 预热完成：{n} 帧，耗时 "
-                  f"{int((time.perf_counter()-t0)*1000)}ms（长连接已就绪）", flush=True)
-    except Exception as e:
-        print(f"[tts] 预热失败（不影响启动，首句可能较慢）: "
-              f"{type(e).__name__}: {e}", flush=True)
+    REGISTRY._warmup_safe(REGISTRY.current_adapter())
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -464,25 +444,88 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         path = urlparse(self.path).path
         if path == "/healthz":
-            info = {"ok": True, "engine": ("sherpa-onnx+matcha" if ENGINE == "local"
-                                           else "edge-tts"),
-                    "voice": VOICE, "sample_rate": SAMPLE_RATE,
-                    "frame_ms": FRAME_MS, "engine_key": ENGINE}
-            if ENGINE == "edge":
+            cur = REGISTRY.current_adapter()
+            cur_id = REGISTRY.current_id()
+            info = {
+                "ok": True,
+                "engine": cur.spec.name if cur else "none",
+                "engine_key": cur_id,
+                "engine_type": cur.spec.type if cur else "none",
+                "voice": VOICE, "sample_rate": SAMPLE_RATE,
+                "frame_ms": FRAME_MS,
+            }
+            if cur and cur.spec.type == "edge":
                 info["reuse"] = REUSE
                 info["sessions"] = len(_SESSIONS)
             self._json(200, info)
+        elif path == "/engines":
+            # 列出所有可用引擎及其加载/激活状态（供后台下拉框）
+            self._json(200, {"ok": True, "engines": REGISTRY.list(),
+                             "active": REGISTRY.current_id()})
         else:
             self._json(404, {"ok": False, "error": "not found"})
 
     def do_POST(self):
         path = urlparse(self.path).path
-        if path not in ("/tts", "/tts/stream", "/music"):
+        if path not in ("/tts", "/tts/stream", "/music",
+                        "/engine/activate", "/engine/warmup", "/engine/preview"):
             self._json(404, {"ok": False, "error": "not found"})
             return
         try:
             n = int(self.headers.get("Content-Length", "0"))
             data = json.loads(self.rfile.read(n).decode("utf-8")) if n else {}
+
+            if path == "/engine/activate":
+                # 运行时切换引擎/模型：activate 后立即生效，预热在后台线程进行
+                eid = (data.get("engine") or "").strip()
+                if not eid:
+                    self._json(400, {"ok": False, "error": "engine is required"})
+                    return
+                ok, msg = REGISTRY.activate(eid, warmup=True)
+                self._json(200 if ok else 400, {
+                    "ok": ok, "engine": eid, "message": msg,
+                    "active": REGISTRY.current_id(),
+                })
+                return
+
+            if path == "/engine/warmup":
+                # 预热当前（或指定）引擎，同步等待完成，供后台显示结果
+                eid = (data.get("engine") or "").strip() or REGISTRY.current_id()
+                adapter = REGISTRY.adapters.get(eid)
+                if adapter is None:
+                    self._json(400, {"ok": False, "error": f"未知引擎: {eid}"})
+                    return
+                t0 = time.perf_counter()
+                try:
+                    adapter.warmup()
+                    self._json(200, {"ok": True, "engine": eid,
+                                     "latency_ms": int((time.perf_counter()-t0)*1000)})
+                except Exception as e:
+                    self._json(500, {"ok": False, "engine": eid,
+                                     "error": f"{type(e).__name__}: {e}"})
+                return
+
+            if path == "/engine/preview":
+                # 用指定引擎合成一句试听文本，返回 WAV（浏览器可直接播放）
+                eid = (data.get("engine") or "").strip() or REGISTRY.current_id()
+                adapter = REGISTRY.adapters.get(eid)
+                if adapter is None:
+                    self._json(400, {"ok": False, "error": f"未知引擎: {eid}"})
+                    return
+                text = (data.get("text") or "你好，我是小智").strip()
+                t0 = time.perf_counter()
+                try:
+                    wav = adapter.synthesize_wav(text, VOICE)
+                    self._json(200, {
+                        "ok": True, "engine": eid,
+                        "audio": base64.b64encode(wav).decode("ascii"),
+                        "mime": "audio/wav",
+                        "latency_ms": int((time.perf_counter()-t0)*1000),
+                    })
+                except Exception as e:
+                    self._json(500, {"ok": False, "engine": eid,
+                                     "error": f"{type(e).__name__}: {e}"})
+                return
 
             if path == "/music":
                 url = (data.get("url") or "").strip()
@@ -509,7 +552,7 @@ class Handler(BaseHTTPRequestHandler):
                 # 纯标点片段：无法发音，返回空帧让 Go 侧继续下一段。
                 print(f"[tts] 跳过纯标点片段: {text!r}", flush=True)
                 if path == "/tts/stream":
-                    self._start_ndjson(ENGINE)
+                    self._start_ndjson(REGISTRY.current_id() or ENGINE)
                     self._ndjson_line({"done": True, "skipped": True,
                                        "sample_rate": SAMPLE_RATE, "voice": voice})
                     self._end_ndjson()
@@ -525,17 +568,10 @@ class Handler(BaseHTTPRequestHandler):
                 # local 引擎走块级流式；edge 引擎无原生流式，整句合成后逐帧发。
                 # 注意：header 一经发出就不能再改状态码，故合成异常必须在流内
                 # 以 {"error":...} 行告知客户端（Go 侧 readStream 会据此终止）。
-                self._start_ndjson(ENGINE)
+                self._start_ndjson(REGISTRY.current_id() or ENGINE)
                 sent = 0
                 try:
-                    if ENGINE == "local":
-                        global _local
-                        if _local is None:
-                            import tts_local_engine as _local_mod
-                            _local = _local_mod
-                        frames_iter = _local.synthesize_stream(text, voice)
-                    else:
-                        frames_iter = iter(synthesize(text, voice))
+                    frames_iter = REGISTRY.synthesize_stream(text, voice)
                     for frame in frames_iter:
                         self._ndjson_line({"frame": base64.b64encode(frame).decode("ascii")})
                         sent += 1
@@ -561,7 +597,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def log_message(self, fmt, *args):
         # 保持日志简洁，避免每个请求刷屏
-        if "/tts" in self.path:
+        if "/tts" in self.path or "/engine" in self.path:
             print(f"[tts] {self.address_string()} {fmt % args}")
 
 
@@ -591,8 +627,25 @@ if __name__ == "__main__":
     if _port_taken(LISTEN, PORT):
         print(f"[tts] 端口 {PORT} 已有服务在监听，本进程退出（避免双实例抢同一端口）")
         sys.exit(2)
-    engine_desc = "sherpa-onnx+Matcha（本地离线）" if ENGINE == "local" else "edge-tts（微软在线）"
-    print(f"[tts] TTS 服务启动: http://{LISTEN}:{PORT}/tts  engine={engine_desc}")
+    # 初始化引擎注册表（发现 edge + models/ 下的本地模型）
+    import tts_registry
+    REGISTRY = tts_registry.EngineRegistry(sys.modules[__name__], default_id="edge")
+
+    # 兼容旧配置 TTS_ENGINE=local：归一到第一个本地模型
+    default_engine = ENGINE
+    if default_engine == "local":
+        locals_ = [e.id for e in REGISTRY.list() if e["type"] == "local"]
+        if locals_:
+            default_engine = locals_[0]
+        else:
+            print("[tts] TTS_ENGINE=local 但未发现本地模型，回退 edge", flush=True)
+            default_engine = "edge"
+    if default_engine != "edge":
+        REGISTRY.activate(default_engine, warmup=False, silent=True)
+
+    print(f"[tts] TTS 服务启动: http://{LISTEN}:{PORT}/tts  "
+          f"engine={REGISTRY.current_adapter().spec.name if REGISTRY.current_adapter() else 'none'}")
+    print(f"[tts] 可用引擎: {[e['id'] for e in REGISTRY.list()]}")
     print(f"[tts] voice={VOICE} rate={RATE} volume={VOLUME} pitch={PITCH}")
     print(f"[tts] sample_rate={SAMPLE_RATE} frame_ms={FRAME_MS}")
     warmup()

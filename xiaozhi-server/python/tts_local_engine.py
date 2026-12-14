@@ -30,12 +30,56 @@ THREADS = int(os.getenv("TTS_LOCAL_THREADS", "2"))
 SPEED = float(os.getenv("TTS_LOCAL_SPEED", "1.0"))
 STREAM_CHUNK_MS = int(os.getenv("TTS_LOCAL_STREAM_CHUNK_MS", "240"))
 
+# 音量归一化：Matcha 输出 rms 偏低（~0.07），设备小喇叭上容易听不清。
+# 默认把峰值归一到 0.9 提升可懂度；NORMALIZE=0 可关闭，GAIN 为额外倍数。
+NORMALIZE = os.getenv("TTS_LOCAL_NORMALIZE", "1").lower() not in ("0", "false", "no")
+GAIN = float(os.getenv("TTS_LOCAL_GAIN", "1.0"))
+TARGET_PEAK = 0.9
+
 # 设备要求：16kHz / 60ms 帧（OTA 声明 frame_duration=60）
 TARGET_SR = 16000
 FRAME_MS = 60
 
-_ENGINE = None          # sherpa_onnx.OfflineTts 单例（模型常驻内存）
+# 按模型目录缓存多个 OfflineTts 实例：支持运行时切换不同本地模型。
+# 旧版是单例 _ENGINE 绑定死一个 MODEL_DIR，无法切换。现在每个 model_dir
+# 一个实例，切换时懒加载并常驻，避免重复加载开销。
+_ENGINES = {}           # model_dir -> sherpa_onnx.OfflineTts
 _ENGINE_LOCK = __import__("threading").Lock()
+
+# ffmpeg 路径：imageio_ffmpeg 的自动探测在某些子进程环境（如从 bash 后台启动、
+# cwd/APPDATA 不同）下会失败。启动时算一次绝对路径并固定，后续直接用。
+_FFMPEG_EXE = None
+
+
+def ffmpeg_exe():
+    """返回 ffmpeg 可执行文件绝对路径（只解析一次）。
+
+    优先用环境变量 IMAGEIO_FFMPEG_EXE（start_all.py 会注入绝对路径）；
+    其次从 imageio_ffmpeg 包目录直接拼出已知文件名，绕开它在特殊子进程
+    环境下的自动探测（探测失败会误报 No ffmpeg exe could be found）。
+    """
+    global _FFMPEG_EXE
+    if _FFMPEG_EXE and os.path.isfile(_FFMPEG_EXE):
+        return _FFMPEG_EXE
+    env = os.getenv("IMAGEIO_FFMPEG_EXE", "")
+    if env and os.path.isfile(env):
+        _FFMPEG_EXE = os.path.abspath(env)
+        return _FFMPEG_EXE
+    try:
+        import imageio_ffmpeg
+        p = imageio_ffmpeg.get_ffmpeg_exe()
+    except Exception:
+        # 兜底：直接从包目录拼路径
+        import glob
+        pkg = os.path.dirname(os.path.abspath(imageio_ffmpeg.__file__))
+        cands = glob.glob(os.path.join(pkg, "binaries", "ffmpeg*"))
+        if not cands:
+            raise RuntimeError("找不到 ffmpeg 二进制，请设置 IMAGEIO_FFMPEG_EXE")
+        p = cands[0]
+    if not os.path.isabs(p):
+        p = os.path.abspath(p)
+    _FFMPEG_EXE = p
+    return p
 
 
 def _find_one(root: str, names, required=True):
@@ -65,20 +109,25 @@ def _find_one_ex(root: str, names):
     return ""
 
 
-def get_engine():
-    """加载并缓存 OfflineTts（首次加载较慢，服务启动时预热调用）。"""
-    global _ENGINE
-    if _ENGINE is not None:
-        return _ENGINE
+def get_engine(model_dir=None):
+    """加载并缓存 OfflineTts（首次加载较慢，切换/预热时调用）。
+
+    model_dir 为空时回退到默认 MODEL_DIR（兼容旧调用）。
+    每个目录一个实例，支持多模型共存与运行时切换。
+    """
+    model_dir = model_dir or MODEL_DIR
+    eng = _ENGINES.get(model_dir)
+    if eng is not None:
+        return eng
     with _ENGINE_LOCK:
-        if _ENGINE is not None:
-            return _ENGINE
+        if model_dir in _ENGINES:
+            return _ENGINES[model_dir]
         import sherpa_onnx
 
-        acoustic = _find_one(MODEL_DIR, ["model-steps-3.onnx", "model.onnx"])
-        vocoder = _find_one(MODEL_DIR, ["vocos-22khz-univ.onnx", "vocoder.onnx"])
-        tokens = _find_one(MODEL_DIR, ["tokens.txt"])
-        lexicon = _find_one(MODEL_DIR, ["lexicon.txt"], required=False)
+        acoustic = _find_one(model_dir, ["model-steps-3.onnx", "model.onnx"])
+        vocoder = _find_one(model_dir, ["vocos-22khz-univ.onnx", "vocoder.onnx"])
+        tokens = _find_one(model_dir, ["tokens.txt"])
+        lexicon = _find_one(model_dir, ["lexicon.txt"], required=False)
         # 中文数字/日期前端 FST：与 tokens.txt 同目录（matcha 解压子目录内）。
         # 缺失也能合成，只是数字/日期读法不地道。
         model_subdir = os.path.dirname(tokens)
@@ -103,10 +152,11 @@ def get_engine():
             max_num_sentences=1,   # 句级流式：一次只合成一句，尽早产出
         )
         t0 = time.perf_counter()
-        _ENGINE = sherpa_onnx.OfflineTts(cfg)
+        eng = sherpa_onnx.OfflineTts(cfg)
+        _ENGINES[model_dir] = eng
         print(f"[tts-local] 模型加载完成 耗时 {int((time.perf_counter()-t0)*1000)}ms "
-              f"sr={_ENGINE.sample_rate} threads={THREADS}", flush=True)
-        return _ENGINE
+              f"sr={eng.sample_rate} threads={THREADS} dir={os.path.basename(model_dir)}", flush=True)
+        return eng
 
 
 def resample(samples: np.ndarray, src_sr: int, dst_sr: int) -> np.ndarray:
@@ -116,6 +166,23 @@ def resample(samples: np.ndarray, src_sr: int, dst_sr: int) -> np.ndarray:
     n_out = int(round(len(samples) * dst_sr / src_sr))
     x = np.linspace(0, len(samples) - 1, n_out)
     return np.interp(x, np.arange(len(samples)), samples).astype(np.float32)
+
+
+def normalize_gain(pcm: np.ndarray) -> np.ndarray:
+    """峰值归一化到 TARGET_PEAK，提升设备端音量（Matcha 原始输出偏小）。
+    用 95 分位而非绝对峰值，避免个别尖峰把整体压得过小。"""
+    if not NORMALIZE or pcm is None or len(pcm) == 0:
+        return pcm
+    peak = float(np.percentile(np.abs(pcm), 99.5))
+    if peak < 1e-6:
+        return pcm
+    g = min(TARGET_PEAK / peak * GAIN, 8.0)
+    out = pcm * g
+    # 超过 ±1 的部分用 tanh 软压，避免硬截断的爆音
+    over = np.abs(out) > 1.0
+    if over.any():
+        out[over] = np.sign(out[over]) * np.tanh(np.abs(out[over]))
+    return np.clip(out, -1.0, 1.0).astype(np.float32)
 
 
 def _pcm_to_opus_frames(pcm: np.ndarray, sample_rate: int) -> list[bytes]:
@@ -148,7 +215,7 @@ def _pcm_to_opus_frames(pcm: np.ndarray, sample_rate: int) -> list[bytes]:
         ogg_path = os.path.join(td, "out.ogg")
         with open(raw_path, "wb") as f:
             f.write(pcm16.tobytes())
-        exe = imageio_ffmpeg.get_ffmpeg_exe()
+        exe = ffmpeg_exe()
         cmd = [
             exe, "-y", "-hide_banner", "-loglevel", "error",
             "-f", "s16le", "-ar", str(sample_rate), "-ac", "1", "-i", raw_path,
@@ -159,7 +226,11 @@ def _pcm_to_opus_frames(pcm: np.ndarray, sample_rate: int) -> list[bytes]:
         ]
         r = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
         if r.returncode != 0:
-            raise RuntimeError(f"ffmpeg 编码 Opus 失败: {r.stderr.strip()}")
+            print(f"[tts-local] ffmpeg 失败 rc={r.returncode} exe={exe} "
+                  f"pcm_bytes={pcm16.nbytes} sr={sample_rate} "
+                  f"stderr={r.stderr.strip()!r} stdout={r.stdout.strip()!r} "
+                  f"cmd={' '.join(cmd)}", flush=True)
+            raise RuntimeError(f"ffmpeg 编码 Opus 失败(rc={r.returncode}): {r.stderr.strip()}")
         cap = av.open(ogg_path)
         packets = [bytes(pkt) for pkt in cap.demux(audio=0)]
         cap.close()
@@ -170,14 +241,14 @@ def _pcm_to_opus_frames(pcm: np.ndarray, sample_rate: int) -> list[bytes]:
     return frames
 
 
-def synthesize(text: str, voice: str = "") -> list[bytes]:
+def synthesize(text: str, voice: str = "", model_dir: str = None) -> list[bytes]:
     """整句合成：文本 → Opus 帧数组（非流式一次性返回）。"""
-    eng = get_engine()
+    eng = get_engine(model_dir)
     t0 = time.perf_counter()
     audio = eng.generate(text, sid=0, speed=SPEED)
     samples = np.asarray(audio.samples, dtype=np.float32)
     src_sr = int(audio.sample_rate)
-    out = resample(samples, src_sr, TARGET_SR)
+    out = normalize_gain(resample(samples, src_sr, TARGET_SR))
     audio_ms = len(samples) / src_sr * 1000 if src_sr else 0
     rtf = (time.perf_counter() - t0) / (audio_ms / 1000) if audio_ms else 0
     print(f"[tts-local] 合成 {len(text)}字 音频{int(audio_ms)}ms "
@@ -185,40 +256,51 @@ def synthesize(text: str, voice: str = "") -> list[bytes]:
     return _pcm_to_opus_frames(out, TARGET_SR)
 
 
-def synthesize_stream(text: str, voice: str = ""):
+def synthesize_pcm(text: str, model_dir: str = None):
+    """整句合成后返回 (float32 PCM, 采样率)，供试听编码成 WAV。"""
+    eng = get_engine(model_dir)
+    audio = eng.generate(text, sid=0, speed=SPEED)
+    samples = np.asarray(audio.samples, dtype=np.float32)
+    src_sr = int(audio.sample_rate)
+    out = normalize_gain(resample(samples, src_sr, TARGET_SR))
+    return out, TARGET_SR
+
+
+def synthesize_stream(text: str, voice: str = "", model_dir: str = None):
     """流式合成：yield 单个 Opus 帧，供 /tts/stream 逐帧下发。
 
-    本地 Matcha 实测 RTF 仅 0.05~0.10（x86），整句合成约 200ms，
-    因此句内真·分块流式收益极小。这里采用「整句合成 → 分块转码 yield」：
-    下游仍是逐帧边收边播的流式协议，首音≈整句合成+首块转码（约 300ms）。
+    【重要】必须整句一次性编码，不能切成小块各自编码：
+      早期版本按 STREAM_CHUNK_MS(240ms) 切块，每块单独起一个 ffmpeg 进程、
+      各自做首尾静音裁剪 + 独立初始化 Opus 编码器。块边界会出现辅音被吞、
+      能量跳变、编码伪影，听感就是「断句/卡顿/忽大忽小」。
 
-    yield 内容：bytes（单个 60ms Opus 帧）。全部产出后自然结束。
+    本地 Matcha RTF 仅 0.05~0.10，整句合成 ~200ms、整句转码 ~100ms，
+     wholly 编码后逐帧 yield，首音仍在 ~300ms，但全程一个编码器、
+     一次裁剪，音频连续平滑。字节流经 chunked HTTP 逐帧推送给设备。
     """
-    eng = get_engine()
+    eng = get_engine(model_dir)
     t0 = time.perf_counter()
     audio = eng.generate(text, sid=0, speed=SPEED)
     samples = np.asarray(audio.samples, dtype=np.float32)
     src_sr = int(audio.sample_rate)
-    full = resample(samples, src_sr, TARGET_SR)
+    full = normalize_gain(resample(samples, src_sr, TARGET_SR))
     audio_ms = len(samples) / src_sr * 1000 if src_sr else 0
     rtf = (time.perf_counter() - t0) / (audio_ms / 1000) if audio_ms else 0
     print(f"[tts-local] 流式合成 {len(text)}字 音频{int(audio_ms)}ms "
-          f"耗时 {int((time.perf_counter()-t0)*1000)}ms RTF={rtf:.2f}", flush=True)
+          f"耗时 {int((time.perf_counter()-t0)*1000)}ms RTF={rtf:.2f} "
+          f"(整句一次编码)", flush=True)
 
-    # 按 STREAM_CHUNK_MS 分块转码，每块产出多帧，逐帧 yield。
-    step = max(1, int(TARGET_SR * STREAM_CHUNK_MS / 1000))
-    for i in range(0, len(full), step):
-        seg = full[i:i + step]
-        for fr in _pcm_to_opus_frames(seg, TARGET_SR):
-            yield fr
+    # 整句一次编码，逐帧 yield —— 消除分块边界的卡顿/能量跳变
+    for fr in _pcm_to_opus_frames(full, TARGET_SR):
+        yield fr
 
 
-def warmup():
-    """服务启动时加载模型并跑一次完整合成，把冷启动开销挡在用户之外。"""
+def warmup(model_dir: str = None):
+    """加载模型并跑一次完整合成，把冷启动开销挡在用户之外。"""
     text = os.getenv("TTS_WARMUP_TEXT", "你好")
     t0 = time.perf_counter()
     try:
-        n = len(synthesize(text))
+        n = len(synthesize(text, model_dir=model_dir))
         print(f"[tts-local] 预热完成：{n} 帧，耗时 "
               f"{int((time.perf_counter()-t0)*1000)}ms", flush=True)
     except Exception as e:

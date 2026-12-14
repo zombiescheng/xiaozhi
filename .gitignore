@@ -30,6 +30,12 @@ venv/
 *.key
 *.pem
 
+# 排查/诊断临时产物（音质对比样本、性能截图，保留本地不入库）
+/*.wav
+/perf_*.png
+/timing_*.png
+*.bak*
+
 # 编辑器/工具会话数据
 .workbuddy/
 .idea/
