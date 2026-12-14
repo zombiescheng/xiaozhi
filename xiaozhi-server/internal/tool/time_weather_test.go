@@ -9,6 +9,18 @@ import (
 	"github.com/local/xiaozhi-server/internal/weather"
 )
 
+func TestSpeechPeriod(t *testing.T) {
+	cases := map[int]string{
+		0: "凌晨", 5: "凌晨", 6: "上午", 11: "上午",
+		12: "中午", 13: "下午", 17: "下午", 18: "晚上", 23: "晚上",
+	}
+	for hour, want := range cases {
+		if got := speechPeriod(hour); got != want {
+			t.Errorf("speechPeriod(%d)=%s, want %s", hour, got, want)
+		}
+	}
+}
+
 func TestTimeTool(t *testing.T) {
 	tt := NewTimeTool("Asia/Shanghai")
 	if tt.Name() != "get_time" {

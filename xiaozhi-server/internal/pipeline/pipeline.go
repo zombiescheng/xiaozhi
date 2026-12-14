@@ -946,7 +946,8 @@ func splitAfterLast(s, set string) (head, rest string, ok bool) {
 //
 // 实测首字从 7-15s 降到 3-5s，润色效果保留；失败仍有兜底播报兜住。
 func buildToolBroadcastMessages(userText, toolContent string) []capability.Message {
-	sys := "你是小智，语音助手。把工具查询到的结果用一句自然、口语化的中文复述出来，" +
+	sys := "你是小智，语音助手。以下是系统工具已查询到的准确结果，必须照实复述，" +
+		"不得说查不到或无法查询。把结果用一句自然、口语化的中文复述出来，" +
 		"保留全部关键信息（时间、地点、数值、天气现象等），不要编造、不要添加额外解释，" +
 		"只输出复述后的这一句话。"
 	return []capability.Message{
