@@ -33,7 +33,17 @@ func (l *OpenAILLM) Init(ctx context.Context, cfg Config) error {
 	if l.apiKey == "" {
 		return fmt.Errorf("LLM api_key 为空（请检查配置 api_key_env 指向的环境变量）")
 	}
-	l.client = &http.Client{Timeout: 60 * time.Second}
+	// ResponseHeaderTimeout 只约束「发出请求 → 拿到响应头」这一段。
+	// 实测中转网关偶发复用了已单方面关闭的 keep-alive 连接，卡在 awaiting headers
+	// 直到全局 60s 才超时（第二轮工具播报尤其明显）。这里单独设短一些，卡住时
+	// 几秒内就失败走兜底；响应头到手后的流式读取仍由整轮 ctx / 全局 Timeout 管。
+	headerTimeout := GetInt(cfg, "response_header_timeout", 15)
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.ResponseHeaderTimeout = time.Duration(headerTimeout) * time.Second
+	l.client = &http.Client{
+		Timeout:   60 * time.Second,
+		Transport: transport,
+	}
 	return nil
 }
 
@@ -45,16 +55,16 @@ type oaiMessage struct {
 	ToolCallID string    `json:"tool_call_id,omitempty"`
 }
 type oaiCall struct {
-	ID       string       `json:"id"`
-	Type     string       `json:"type"`
-	Function oaiFunction  `json:"function"`
+	ID       string      `json:"id"`
+	Type     string      `json:"type"`
+	Function oaiFunction `json:"function"`
 }
 type oaiFunction struct {
 	Name      string `json:"name"`
 	Arguments string `json:"arguments"`
 }
 type oaiTool struct {
-	Type     string         `json:"type"`
+	Type     string          `json:"type"`
 	Function oaiToolFunction `json:"function"`
 }
 type oaiToolFunction struct {

@@ -356,6 +356,10 @@ const (
 	echoGuardWindow = 3 * time.Second
 	// echoMinOverlap 与上一句回复的字重合率达到多少判为回声
 	echoMinOverlap = 0.7
+	// toolBroadcastTimeout 工具结果二次播报的 LLM 等待上限。
+	// 天气/时间等工具结果本身已是完整播报文本，第二轮只做口语润色；
+	// 网关偶发卡在 awaiting headers（实测曾卡满 60s），超时即走兜底播报。
+	toolBroadcastTimeout = 5 * time.Second
 )
 
 // OnAbort 打断：取消当前会话正在跑的对话 goroutine，停止 TTS。
@@ -638,18 +642,33 @@ func (p *Pipeline) Run(parent context.Context, sess *session.Context, audioIn []
 	//   第二轮不带工具，让模型用一句口语播报结果（避免反复调用形成循环）。
 	var toolContent string
 	var toolCalled bool
+	var toolBroadcastOK bool // 第二轮「工具结果播报」是否真的输出了文本
 	for round := 0; round < 2; round++ {
 		req := capability.ChatRequest{Messages: messages, Tools: toolSpecs, SpeakerID: speakerID}
 		if round > 0 {
 			req.Tools = nil
 		}
 		llmStart := time.Now()
-		stream, err := llm.Chat(ctx, req)
+		// 第一轮用整轮 ctx（可被用户打断）；第二轮「工具结果播报」只做口语润色，
+		// 工具结果此时已经拿到，绝不能陪网关一起卡 60s。给它单独套一个短超时，
+		// 超时就 break 走下面的兜底播报，用户最多等 toolBroadcastTimeout 就能听到天气/时间。
+		llmCtx := ctx
+		if round > 0 {
+			var cancel context.CancelFunc
+			llmCtx, cancel = context.WithTimeout(ctx, toolBroadcastTimeout)
+			defer cancel()
+		}
+		stream, err := llm.Chat(llmCtx, req)
 		if err != nil {
+			// 失败轮也要计入 LLM 耗时统计：否则网关卡 60s 的那轮在汇总里凭空消失。
+			failMS := time.Since(llmStart).Milliseconds()
+			tm.addTurn(turnTiming{totalMS: failMS, failed: true})
+			tm.stage(fmt.Sprintf("LLM%d-失败", round+1), fmt.Sprintf("耗时 %dms: %v", failMS, err))
 			if round == 0 {
 				return fmt.Errorf("LLM 调用: %w", err)
 			}
-			log.Printf("[pipeline] 会话 %s 工具结果播报失败: %v", sess.SessionID, err)
+			log.Printf("[pipeline] 会话 %s 工具结果播报失败（耗时 %dms）: %v",
+				sess.SessionID, failMS, err)
 			break
 		}
 
@@ -695,6 +714,9 @@ func (p *Pipeline) Run(parent context.Context, sess *session.Context, audioIn []
 			}
 		}
 		flush()
+		if round > 0 && roundText.Len() > 0 {
+			toolBroadcastOK = true
+		}
 
 		// 本轮 LLM 耗时拆解：首字（发起→首 chunk）、流式（首 chunk→流结束）、总计。
 		rt := turnTiming{totalMS: time.Since(llmStart).Milliseconds(), chars: utf8.RuneCountInString(roundText.String())}
@@ -767,9 +789,11 @@ func (p *Pipeline) Run(parent context.Context, sess *session.Context, audioIn []
 		log.Printf("[pipeline] 会话 %s 工具调用完成（%d 个），请求模型播报结果", sess.SessionID, len(calls))
 	}
 
-	// 工具调用后模型没说话（第二轮失败或沉默）时，直接用工具返回的文本播报，
+	// 工具调用后模型没播报结果（第二轮超时/失败/沉默）时，直接用工具返回的文本播报，
 	// 否则用户看到设备动了一下却没有声音。
-	if toolCalled && strings.TrimSpace(assistantText) == "" && toolContent != "" {
+	// 判定用 toolBroadcastOK 而非 assistantText：第一轮模型可能在 tool_call 前先说了
+	// 「我帮你查一下」，此时 assistantText 非空但天气/时间结果并没播，仍必须兜底。
+	if toolCalled && !toolBroadcastOK && toolContent != "" {
 		log.Printf("[pipeline] 会话 %s 模型未播报工具结果，兜底播报: %s", sess.SessionID, toolContent)
 		assistantText = toolContent
 		enqueue(toolContent)

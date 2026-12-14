@@ -12,10 +12,11 @@ import (
 
 // turnTiming 记录一轮 LLM 调用的耗时拆解。
 type turnTiming struct {
-	connectMS int64 // 从发起到收到第一个 chunk（含建连 + 模型首 token）
+	connectMS int64 // 从发到收到第一个 chunk（含建连 + 模型首 token）
 	streamMS  int64 // 从第一个 chunk 到流结束（生成 + 网络传输）
 	totalMS   int64 // 整轮耗时
 	chars     int   // 本轮生成的字符数
+	failed    bool  // 本轮是否失败（超时/报错）；失败轮也要计入 LLM 总耗时
 }
 
 // toolTiming 记录一次工具调用的耗时。
@@ -133,7 +134,7 @@ func (t *runTiming) snapshot() *history.Timing {
 	var totalTurns, totalChars int64
 	for _, r := range t.turns {
 		s.Turns = append(s.Turns, history.TurnTiming{
-			ConnectMS: r.connectMS, StreamMS: r.streamMS, TotalMS: r.totalMS, Chars: r.chars,
+			ConnectMS: r.connectMS, StreamMS: r.streamMS, TotalMS: r.totalMS, Chars: r.chars, Failed: r.failed,
 		})
 		totalTurns += r.totalMS
 		totalChars += int64(r.chars)
@@ -175,8 +176,12 @@ func (t *runTiming) summary() {
 	fmt.Fprintf(&b, " | 解码 %d 识别 %d 组包 %d", t.decodeMS, t.asrMS, t.buildMS)
 
 	for i, r := range t.turns {
-		fmt.Fprintf(&b, " | LLM%d 首字 %d 流式 %d 共 %d(%d字)",
-			i+1, r.connectMS, r.streamMS, r.totalMS, r.chars)
+		failMark := ""
+		if r.failed {
+			failMark = " 失败"
+		}
+		fmt.Fprintf(&b, " | LLM%d%s 首字 %d 流式 %d 共 %d(%d字)",
+			i+1, failMark, r.connectMS, r.streamMS, r.totalMS, r.chars)
 	}
 	if len(t.tools) > 0 {
 		b.WriteString(" | 工具 ")

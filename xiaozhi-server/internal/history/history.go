@@ -29,6 +29,7 @@ type TurnTiming struct {
 	StreamMS  int64 `json:"stream_ms"`  // 首 chunk 到流结束
 	TotalMS   int64 `json:"total_ms"`
 	Chars     int   `json:"chars"`
+	Failed    bool  `json:"failed,omitempty"` // 本轮 LLM 失败（超时/报错）
 }
 
 // ToolTiming 一次工具调用的耗时。
