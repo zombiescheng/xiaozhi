@@ -8,8 +8,11 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"sort"
 	"strings"
 	"time"
+
+	"github.com/local/xiaozhi-server/internal/llmlog"
 )
 
 // OpenAILLM 实现 OpenAI 兼容的 Chat Completions SSE 流式接口。
@@ -76,6 +79,22 @@ type oaiToolFunction struct {
 func (l *OpenAILLM) Chat(ctx context.Context, req ChatRequest) (<-chan ChatChunk, error) {
 	out := make(chan ChatChunk, 16)
 
+	// 调用日志：从发出请求前开始计时，响应头/首字/总耗时分别打点。
+	// 记录的是最终发给供应商的 JSON 原文，排查「润色轮请求到底带了什么」时最直观。
+	rec := llmlog.Entry{
+		ID:        llmlog.NewID(),
+		StartedAt: time.Now(),
+		Source:    req.Source,
+		SessionID: req.SessionID,
+		Round:     req.Round,
+		Model:     l.model,
+		BaseURL:   l.baseURL,
+		Status:    "ok",
+	}
+	if rec.Source == "" {
+		rec.Source = "unknown"
+	}
+
 	msgs := make([]oaiMessage, 0, len(req.Messages))
 	for _, m := range req.Messages {
 		om := oaiMessage{Role: m.Role, Content: m.Content, ToolCallID: m.ToolCallID}
@@ -115,38 +134,108 @@ func (l *OpenAILLM) Chat(ctx context.Context, req ChatRequest) (<-chan ChatChunk
 	}
 	body, err := json.Marshal(bodyMap)
 	if err != nil {
+		llmLogFail(&rec, "编码请求: "+err.Error())
 		return nil, fmt.Errorf("编码 LLM 请求: %w", err)
 	}
+	rec.Request = append(json.RawMessage(nil), body...)
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, l.baseURL+"/chat/completions", bytes.NewReader(body))
 	if err != nil {
+		llmLogFail(&rec, "构造请求: "+err.Error())
 		return nil, fmt.Errorf("构造 LLM 请求: %w", err)
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("Authorization", "Bearer "+l.apiKey)
 	resp, err := l.client.Do(httpReq)
 	if err != nil {
+		llmLogFail(&rec, err.Error())
 		return nil, fmt.Errorf("调用 LLM: %w", err)
 	}
+	// 响应头到手才算建连/网关排队结束，这段耗时是第二轮卡顿的关键指标。
+	rec.HeadersMS = time.Since(rec.StartedAt).Milliseconds()
 	if resp.StatusCode != http.StatusOK {
 		raw, _ := io.ReadAll(resp.Body)
 		resp.Body.Close()
-		return nil, fmt.Errorf("LLM 返回 %d: %s", resp.StatusCode, string(raw))
+		msg := fmt.Sprintf("LLM 返回 %d: %s", resp.StatusCode, string(raw))
+		llmLogFail(&rec, msg)
+		return nil, fmt.Errorf("%s", msg)
 	}
 
-	go l.consumeSSE(ctx, resp, out)
+	go l.consumeSSE(ctx, resp, out, &rec)
 	return out, nil
 }
 
-func (l *OpenAILLM) consumeSSE(ctx context.Context, resp *http.Response, out chan<- ChatChunk) {
-	defer resp.Body.Close()
-	defer close(out)
+// llmLogFail 记录「还没拿到流就失败」的调用（超时、非 200、构造请求失败等）。
+func llmLogFail(rec *llmlog.Entry, errMsg string) {
+	rec.Status = "error"
+	rec.Error = errMsg
+	rec.TotalMS = time.Since(rec.StartedAt).Milliseconds()
+	llmlog.Default().Add(*rec)
+}
 
+func (l *OpenAILLM) consumeSSE(ctx context.Context, resp *http.Response, out chan<- ChatChunk, rec *llmlog.Entry) {
 	// 累积 tool_call 分片：OpenAI 流式下 arguments 会分多次到达。
 	type accCall struct {
 		id, name, args string
 	}
 	callAcc := map[int]*accCall{}
-	scanner := bufio.NewScanner(resp.Body)
+	firstChunk := false
+	var scanner *bufio.Scanner // defer 里要读 scanner.Err()，先声明再赋值
+
+	// 下游（管线）在打断时会退出 range 循环，这里的发送必须能被 ctx 取消，
+	// 否则 SSE 协程会永久阻塞在 out <-，日志也永远落不了地。
+	send := func(c ChatChunk) bool {
+		select {
+		case out <- c:
+			return true
+		case <-ctx.Done():
+			return false
+		}
+	}
+	markFirst := func() {
+		if firstChunk {
+			return
+		}
+		firstChunk = true
+		rec.FirstChunkMS = time.Since(rec.StartedAt).Milliseconds()
+	}
+
+	defer func() {
+		if err := scanner.Err(); err != nil && ctx.Err() == nil {
+			rec.Status = "error"
+			rec.Error = "读取 SSE 流: " + err.Error()
+		}
+		if ctx.Err() != nil && rec.Status != "error" {
+			rec.Status = "canceled"
+		}
+		rec.TotalMS = time.Since(rec.StartedAt).Milliseconds()
+		llmlog.Default().Add(*rec)
+		resp.Body.Close()
+		close(out)
+	}()
+
+	flushCalls := func() {
+		keys := make([]int, 0, len(callAcc))
+		for k := range callAcc {
+			keys = append(keys, k)
+		}
+		sort.Ints(keys) // map 遍历无序，按 index 稳定输出
+		calls := make([]llmlog.ToolCall, 0, len(keys))
+		for _, k := range keys {
+			c := callAcc[k]
+			var args map[string]any
+			_ = json.Unmarshal([]byte(c.args), &args)
+			calls = append(calls, llmlog.ToolCall{ID: c.id, Name: c.name, Arguments: args})
+		}
+		rec.ToolCalls = calls
+		for _, tc := range calls {
+			markFirst()
+			if !send(ChatChunk{ToolCall: &ToolCall{ID: tc.ID, Name: tc.Name, Arguments: tc.Arguments}}) {
+				return
+			}
+		}
+	}
+
+	scanner = bufio.NewScanner(resp.Body)
 	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
@@ -154,33 +243,53 @@ func (l *OpenAILLM) consumeSSE(ctx context.Context, resp *http.Response, out cha
 			continue
 		}
 		data := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+		rec.Events++
+		rec.Bytes += len(data)
 		if data == "[DONE]" {
-			// 先把累积的 tool_call 全部发出
-			for _, c := range callAcc {
-				var args map[string]any
-				_ = json.Unmarshal([]byte(c.args), &args)
-				out <- ChatChunk{ToolCall: &ToolCall{ID: c.id, Name: c.name, Arguments: args}}
-			}
-			out <- ChatChunk{Done: true}
+			flushCalls()
+			send(ChatChunk{Done: true})
 			return
 		}
 		var evt struct {
-			Choices []struct {
+			FinishReason string `json:"finish_reason"`
+			Choices      []struct {
 				Delta struct {
-					Content   string    `json:"content"`
-					ToolCalls []oaiCall `json:"tool_calls"`
+					Content      string    `json:"content"`
+					ToolCalls    []oaiCall `json:"tool_calls"`
+					FinishReason string    `json:"finish_reason"`
 				} `json:"delta"`
+				FinishReason string `json:"finish_reason"`
 			} `json:"choices"`
 		}
 		if err := json.Unmarshal([]byte(data), &evt); err != nil {
 			continue
 		}
+		if evt.FinishReason != "" {
+			rec.FinishReason = evt.FinishReason
+		}
 		if len(evt.Choices) == 0 {
 			continue
 		}
-		delta := evt.Choices[0].Delta
+		choice := evt.Choices[0]
+		if choice.FinishReason != "" {
+			rec.FinishReason = choice.FinishReason
+		}
+		if choice.Delta.FinishReason != "" {
+			rec.FinishReason = choice.Delta.FinishReason
+		}
+		delta := choice.Delta
 		if delta.Content != "" {
-			out <- ChatChunk{Text: delta.Content}
+			markFirst()
+			const maxResponse = 20000
+			if len(rec.Response) < maxResponse {
+				rec.Response += delta.Content
+				if len(rec.Response) > maxResponse {
+					rec.Response = rec.Response[:maxResponse] + "\n[已截断]"
+				}
+			}
+			if !send(ChatChunk{Text: delta.Content}) {
+				return
+			}
 		}
 		for i, tc := range delta.ToolCalls {
 			if callAcc[i] == nil {
@@ -192,12 +301,8 @@ func (l *OpenAILLM) consumeSSE(ctx context.Context, resp *http.Response, out cha
 		}
 	}
 	// scanner 结束（部分供应商不发 [DONE]）
-	for _, c := range callAcc {
-		var args map[string]any
-		_ = json.Unmarshal([]byte(c.args), &args)
-		out <- ChatChunk{ToolCall: &ToolCall{ID: c.id, Name: c.name, Arguments: args}}
-	}
-	out <- ChatChunk{Done: true}
+	flushCalls()
+	send(ChatChunk{Done: true})
 }
 
 func (l *OpenAILLM) Close() error { return nil }

@@ -117,6 +117,8 @@ func (s *Server) llmTest(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	stream, err := llm.Chat(ctx, capability.ChatRequest{
 		Messages: []capability.Message{{Role: "user", Content: "请只回复两个字：收到"}},
+		Source:   "admin-test",
+		Round:    1,
 	})
 	if err != nil {
 		writeJSON(w, map[string]any{"ok": false, "error": friendlyErr(err)})

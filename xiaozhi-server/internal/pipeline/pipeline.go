@@ -646,7 +646,14 @@ func (p *Pipeline) Run(parent context.Context, sess *session.Context, audioIn []
 	var toolCalled bool
 	var toolBroadcastOK bool // 第二轮「工具结果播报」是否真的输出了文本
 	for round := 0; round < 2; round++ {
-		req := capability.ChatRequest{Messages: messages, Tools: toolSpecs, SpeakerID: speakerID}
+		req := capability.ChatRequest{
+			Messages:  messages,
+			Tools:     toolSpecs,
+			SpeakerID: speakerID,
+			Source:    "pipeline",
+			SessionID: sess.SessionID,
+			Round:     round + 1,
+		}
 		if round > 0 {
 			// 第二轮只做口语润色：丢弃长历史，用精简消息。
 			// 网关对长历史+tool_calls 回灌推理首字 7-15s，精简后 3-5s。

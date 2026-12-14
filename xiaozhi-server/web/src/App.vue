@@ -7,6 +7,7 @@ import CapabilitiesView from './views/CapabilitiesView.vue'
 import ToolsView from './views/ToolsView.vue'
 import HistoryView from './views/HistoryView.vue'
 import PerformanceView from './views/PerformanceView.vue'
+import LLMLogsView from './views/LLMLogsView.vue'
 import MusicView from './views/MusicView.vue'
 import WeatherView from './views/WeatherView.vue'
 import TTSView from './views/TTSView.vue'
@@ -21,6 +22,7 @@ const nav = [
   { key: 'tools', label: '工具', icon: '⚒', comp: ToolsView },
   { key: 'history', label: '对话记录', icon: '◷', comp: HistoryView },
   { key: 'performance', label: '性能分析', icon: '◫', comp: PerformanceView },
+  { key: 'llmlogs', label: 'LLM 调用日志', icon: '⌁', comp: LLMLogsView },
   { key: 'music', label: '音源与音乐', icon: '♫', comp: MusicView },
   { key: 'weather', label: '天气与报时', icon: '☼', comp: WeatherView },
   { key: 'tts', label: '语音合成', icon: '◖', comp: TTSView },
@@ -81,7 +83,7 @@ onUnmounted(() => {
       </div>
       <nav class="nav">
         <template v-for="(n, i) in nav" :key="n.key">
-          <div v-if="i === 9" class="sec">诊断</div>
+          <div v-if="n.key === 'config'" class="sec">诊断</div>
           <a
             :class="{ active: current === n.key, future: n.future }"
             @click="select(n.key)"

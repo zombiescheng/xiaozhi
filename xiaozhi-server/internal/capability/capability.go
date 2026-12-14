@@ -62,6 +62,11 @@ type ChatRequest struct {
 	Messages  []Message
 	Tools     []ToolSpec
 	SpeakerID string // S2：来自会话上下文，M1/M2 默认空字符串
+
+	// 以下字段只用于 LLM 调用日志，不影响发给供应商的报文。
+	Source    string // pipeline / admin-test，区分设备对话与后台测试
+	SessionID string // 会话 ID，便于把一轮里的多轮 LLM 串起来
+	Round     int    // 1=首轮（带工具），2=工具结果润色
 }
 
 // Message 对话消息。
@@ -93,7 +98,7 @@ type ToolSpec struct {
 
 // ToolCall LLM 请求调用工具的参数。
 type ToolCall struct {
-	ID        string         `json:"id"`        // 供应商给的调用 id，回灌 tool 消息时要用
+	ID        string         `json:"id"` // 供应商给的调用 id，回灌 tool 消息时要用
 	Name      string         `json:"name"`
 	Arguments map[string]any `json:"arguments"`
 }
