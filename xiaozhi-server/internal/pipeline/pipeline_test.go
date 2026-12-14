@@ -231,3 +231,23 @@ func TestLooksLikeEcho(t *testing.T) {
 		}
 	}
 }
+
+func TestBuildToolBroadcastMessages(t *testing.T) {
+	call := capability.ToolCall{ID: "call_1", Name: "get_time", Arguments: map[string]any{}}
+	msgs := buildToolBroadcastMessages("现在几点？", []capability.ToolCall{call}, []string{"现在是凌晨0点49分。"})
+	if len(msgs) != 4 {
+		t.Fatalf("消息数=%d, want 4", len(msgs))
+	}
+	wantRoles := []string{"system", "user", "assistant", "tool"}
+	for i, want := range wantRoles {
+		if msgs[i].Role != want {
+			t.Errorf("msgs[%d].Role=%s, want %s", i, msgs[i].Role, want)
+		}
+	}
+	if len(msgs[2].ToolCalls) != 1 || msgs[2].ToolCalls[0].ID != "call_1" {
+		t.Errorf("assistant 未正确携带 tool_calls: %+v", msgs[2])
+	}
+	if msgs[3].ToolCallID != "call_1" || msgs[3].Content != "现在是凌晨0点49分。" {
+		t.Errorf("tool 消息错误: %+v", msgs[3])
+	}
+}

@@ -53,7 +53,7 @@ func (l *OpenAILLM) Init(ctx context.Context, cfg Config) error {
 // oaiMessage / oaiTool 是对外 JSON 的形状，与 capability 内部类型解耦。
 type oaiMessage struct {
 	Role       string    `json:"role"`
-	Content    string    `json:"content,omitempty"`
+	Content    string    `json:"content"`
 	ToolCalls  []oaiCall `json:"tool_calls,omitempty"`
 	ToolCallID string    `json:"tool_call_id,omitempty"`
 }

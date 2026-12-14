@@ -643,6 +643,8 @@ func (p *Pipeline) Run(parent context.Context, sess *session.Context, audioIn []
 	//   工具执行完按 assistant(tool_calls) → tool(tool_call_id) 结构回灌；
 	//   第二轮不带工具，让模型用一句口语播报结果（避免反复调用形成循环）。
 	var toolContent string
+	var toolContents []string             // 每个工具的返回文本，给第二轮做完整回灌
+	var broadcastCalls []capability.ToolCall // 首轮模型发起的工具调用，第二轮复用其 id/name
 	var toolCalled bool
 	var toolBroadcastOK bool // 第二轮「工具结果播报」是否真的输出了文本
 	for round := 0; round < 2; round++ {
@@ -659,7 +661,7 @@ func (p *Pipeline) Run(parent context.Context, sess *session.Context, audioIn []
 			// 网关对长历史+tool_calls 回灌推理首字 7-15s，精简后 3-5s。
 			// toolContent 此时已是工具返回的完整播报文本。
 			req.Tools = nil
-			req.Messages = buildToolBroadcastMessages(text, toolContent)
+			req.Messages = buildToolBroadcastMessages(text, broadcastCalls, toolContents)
 		}
 		llmStart := time.Now()
 		// 第一轮用整轮 ctx（可被用户打断）；第二轮「工具结果播报」只做口语润色，
@@ -793,12 +795,14 @@ func (p *Pipeline) Run(parent context.Context, sess *session.Context, audioIn []
 			}
 			toolCalls = append(toolCalls, callRec) // M3: 记录工具调用
 			toolContent = content
+			toolContents = append(toolContents, content)
 			messages = append(messages, capability.Message{
 				Role:       "tool",
 				Content:    content,
 				ToolCallID: call.ID,
 			})
 		}
+		broadcastCalls = calls // 供第二轮做标准 assistant(tool_calls) → tool 回灌
 		log.Printf("[pipeline] 会话 %s 工具调用完成（%d 个），请求模型播报结果", sess.SessionID, len(calls))
 	}
 
@@ -938,23 +942,36 @@ func splitAfterLast(s, set string) (head, rest string, ok bool) {
 // speaker_id 为空时不注入身份句——单人场景行为与无插槽时完全一致。
 // buildToolBroadcastMessages 构造第二轮「工具结果播报」用的精简消息。
 //
-// 背景：实测网关（gpt-6-sol 中转）对「几十条历史 + assistant(tool_calls) + tool 回灌」
-// 这类长上下文，推理首字要 7-15s，偶尔 >20s 直接超时；而工具结果（天气/时间）本身
-// 已经是完整可读的播报文本，第二轮只是做口语润色。为此丢弃全部历史，只保留：
-//
-//	精简 system（只要求把工具结果口语化复述）+ 当前 user + 工具结果。
-//
-// 实测首字从 7-15s 降到 3-5s，润色效果保留；失败仍有兜底播报兜住。
-func buildToolBroadcastMessages(userText, toolContent string) []capability.Message {
-	sys := "你是小智，语音助手。以下是系统工具已查询到的准确结果，必须照实复述，" +
-		"不得说查不到或无法查询。把结果用一句自然、口语化的中文复述出来，" +
-		"保留全部关键信息（时间、地点、数值、天气现象等），不要编造、不要添加额外解释，" +
-		"只输出复述后的这一句话。"
-	return []capability.Message{
+// 背景：网关对「几十条历史 + tool_calls 回灌」推理首字要 7-15s；但第二轮把工具结果
+// 塞进 assistant 正文（伪装成模型自己说过的话）时，gpt-6-sol 会把它当成不可信陈述，
+// 实测回复「查不到准确时间」「没有训练数据截止时间」甚至无关的设备操作。
+// 因此这里丢弃长历史，只保留标准的两条消息：assistant(tool_calls) + tool(tool_call_id)，
+// 让模型明确知道这是工具返回的准确结果。只带这一对，不带几十条历史，首字仍是 3-5s。
+func buildToolBroadcastMessages(userText string, calls []capability.ToolCall, toolContents []string) []capability.Message {
+	sys := "你是小智，语音助手。工具返回的是系统查询到的准确信息，请照实复述，" +
+		"用一句自然、口语化的中文保留全部关键信息（时间、地点、数值、天气现象等），" +
+		"不要编造，不要添加额外解释，只输出复述后的这一句话。"
+	if len(toolContents) == 0 {
+		toolContents = []string{"已完成"}
+	}
+	msgs := []capability.Message{
 		{Role: "system", Content: sys},
 		{Role: "user", Content: userText},
-		{Role: "assistant", Content: toolContent},
 	}
+	if len(calls) == 0 {
+		// 没有工具调用元数据时退化为 user 前缀，至少把结果明确标成工具返回。
+		msgs = append(msgs, capability.Message{Role: "user", Content: "工具查询结果：" + strings.Join(toolContents, "；")})
+		return msgs
+	}
+	msgs = append(msgs, capability.Message{Role: "assistant", ToolCalls: calls})
+	for i, call := range calls {
+		content := "已完成"
+		if i < len(toolContents) {
+			content = toolContents[i]
+		}
+		msgs = append(msgs, capability.Message{Role: "tool", Content: content, ToolCallID: call.ID})
+	}
+	return msgs
 }
 
 func buildMessages(sess *session.Context, current, speakerID string) []capability.Message {
