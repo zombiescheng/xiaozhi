@@ -167,7 +167,13 @@ def main():
         problems.append("未找到 node（音源服务需要 Node.js）")
     if not os.path.isdir(os.path.join(ROOT, "music-source", "node_modules")):
         problems.append("音源依赖未安装（在 music-source 目录执行 npm install）")
-    for port, name in ((8010, "音源"), (8001, "ASR"), (8002, "TTS"), (8000, "主服务")):
+    need_ports = [(8010, "音源"), (8001, "ASR"), (8002, "TTS"), (8000, "主服务")]
+    # 注意：这里 build_env 尚未调用，直接从 .env 粗读后端开关即可判断是否检查 8003。
+    _backend_hint = load_env(os.path.join(ROOT, ".env")).get("TTS_LOCAL_BACKEND", "matcha")
+    _env_hint = os.environ.get("TTS_LOCAL_BACKEND", _backend_hint).strip().lower()
+    if _env_hint in ("cosyvoice2", "cosyvoice"):
+        need_ports.append((8003, "CosyVoice"))
+    for port, name in need_ports:
         if port_busy(port):
             problems.append(f"端口 {port}（{name}）已被占用，先运行 stop-services.bat")
     if problems:
@@ -200,16 +206,41 @@ def main():
         tts_env["TTS_ENGINE"] = cfg_engine
         emit("管理", f"[TTS] 从配置读取引擎: {cfg_engine}")
 
+    # 本地 TTS 后端二选一（启动时决定，不做运行时互切，避免双份内存）。
+    #   matcha     -> 只用 8002 内的 sherpa-onnx Matcha
+    #   cosyvoice2 -> 额外拉起独立进程 8003（torch/CUDA 隔离），8002 通过 HTTP 调用
+    # 关掉（默认 matcha）时 8003 完全不启动，零开销。
+    local_backend = tts_env.get("TTS_LOCAL_BACKEND", "matcha").strip().lower()
+    emit("管理", f"[TTS] 本地后端: {local_backend}")
+
     services = [
         ("音源", 8010, "/healthz", [node, "server.mjs"], os.path.join(ROOT, "music-source")),
         ("ASR", 8001, "/healthz", [py, os.path.join(ROOT, "python", "asr_supervisor.py")], ROOT),
         ("TTS", 8002, "/healthz", [py, os.path.join(ROOT, "python", "tts_http_server.py")], ROOT),
         ("GO", 8000, "/api/admin/overview", [os.path.join(ROOT, "bin", "server.exe"), "-config", "configs/config.test.yaml"], ROOT),
     ]
+    if local_backend in ("cosyvoice2", "cosyvoice"):
+        cosy_env = tts_env.copy()
+        cosy_env.update({
+            "TTS_COSY_LISTEN": "127.0.0.1",
+            "TTS_COSY_PORT": "8003",
+        })
+        # CosyVoice 需要独立的 Python 3.10 + torch/CUDA 环境；默认沿用当前解释器，
+        # 可用 TTS_COSY_PYTHON 指定绝对路径（如 conda 的 cosyvoice 环境）。
+        cosy_py = cosy_env.get("TTS_COSY_PYTHON", "").strip() or py
+        emit("管理", f"[CosyVoice] 解释器: {cosy_py}")
+        # 插在 TTS 之前：先起 CosyVoice 服务，TTS 注册表初始化时才能连上
+        services.insert(2, ("CosyVoice", 8003, "/healthz",
+                            [cosy_py, os.path.join(ROOT, "python", "tts_cosyvoice_server.py")],
+                            ROOT, cosy_env))
 
     # ---- 启动 ----
-    for name, port, _path, cmd, cwd in services:
-        env = asr_env if name == "ASR" else (tts_env if name == "TTS" else base)
+    for svc in services:
+        name, port, _path, cmd, cwd = svc[:5]
+        # 第 6 项可选：为该服务单独指定环境变量（CosyVoice 用）
+        env = svc[5] if len(svc) > 5 else (
+            asr_env if name == "ASR" else (tts_env if name == "TTS" else base)
+        )
         emit("管理", f"启动 {name}（端口 {port}）: {' '.join(os.path.basename(c) for c in cmd)}")
         try:
             proc = subprocess.Popen(
@@ -228,7 +259,8 @@ def main():
         time.sleep(14)
         emit("管理", "---------- 启动自检 ----------")
         all_ok = True
-        for name, port, path, _cmd, _cwd in services:
+        for svc in services:
+            name, port, path = svc[:3]
             ok = http_ok(port, path)
             all_ok = all_ok and ok
             emit("管理", f"  [{'OK  ' if ok else 'FAIL'}] {name:<4} {port}")

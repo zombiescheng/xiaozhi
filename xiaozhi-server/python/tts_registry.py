@@ -19,7 +19,9 @@
     local/<dir_name>     本地模型，dir_name = models/ 下的目录名
 """
 
+import base64
 import io
+import json
 import os
 import threading
 import time
@@ -226,6 +228,73 @@ class LocalAdapter(EngineAdapter):
         return pcm_to_wav(pcm, sr)
 
 
+class CosyVoiceAdapter(EngineAdapter):
+    """CosyVoice2 引擎：通过 HTTP 调用独立进程 tts_cosyvoice_server.py（8003）。
+
+    torch/CUDA 全在子进程里，本进程零依赖、零显存。
+    服务未启动或依赖缺失时 ensure_loaded 会抛错，edge 不受影响。
+    """
+
+    def __init__(self, spec):
+        super().__init__(spec)
+        self.url = os.getenv("TTS_COSY_URL", "http://127.0.0.1:8003").rstrip("/")
+        self.timeout = float(os.getenv("TTS_COSY_TIMEOUT", "180"))
+
+    def _http(self, path, payload=None):
+        import urllib.request
+        data = json.dumps(payload or {}, ensure_ascii=False).encode("utf-8") if payload is not None else None
+        req = urllib.request.Request(
+            self.url + path, data=data,
+            headers={"Content-Type": "application/json"} if data else {},
+        )
+        with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+
+    def _load(self):
+        info = self._http("/healthz")
+        if not info.get("ok"):
+            raise RuntimeError(f"CosyVoice2 服务异常: {info}")
+        if info.get("error"):
+            raise RuntimeError(f"CosyVoice2 模型不可用: {info['error']}")
+        print(f"[tts-registry] CosyVoice2 服务已连接: {self.url} "
+              f"(loaded={info.get('loaded')})", flush=True)
+
+    def _synthesize(self, text, voice):
+        r = self._http("/tts", {"text": text, "voice": voice})
+        if not r.get("ok"):
+            raise RuntimeError(f"CosyVoice2 合成失败: {r.get('error')}")
+        return [base64.b64decode(f) for f in r.get("frames", [])]
+
+    def _stream(self, text, voice):
+        import urllib.request
+        data = json.dumps({"text": text, "voice": voice}, ensure_ascii=False).encode("utf-8")
+        req = urllib.request.Request(
+            self.url + "/tts/stream", data=data,
+            headers={"Content-Type": "application/json"},
+        )
+        with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+            for raw in resp:
+                line = raw.decode("utf-8").strip()
+                if not line:
+                    continue
+                obj = json.loads(line)
+                if obj.get("error"):
+                    raise RuntimeError(f"CosyVoice2 流式合成失败: {obj['error']}")
+                if obj.get("frame"):
+                    yield base64.b64decode(obj["frame"])
+
+    def _warmup(self):
+        r = self._http("/warmup", {})
+        print(f"[tts-registry] CosyVoice2 预热完成："
+              f"{r.get('latency_ms')}ms", flush=True)
+
+    def synthesize_wav(self, text, voice=""):
+        r = self._http("/preview", {"text": text, "voice": voice})
+        if not r.get("ok"):
+            raise RuntimeError(f"CosyVoice2 试听失败: {r.get('error')}")
+        return base64.b64decode(r["audio"])
+
+
 class EngineRegistry:
     """引擎注册表：发现、注册、激活、查询。
 
@@ -248,11 +317,28 @@ class EngineRegistry:
             self.adapters[spec.id] = adapter
 
     def _discover(self):
-        """注册 edge + 扫描 models/ 下所有可用的本地模型目录。"""
+        """注册 edge + 按 TTS_LOCAL_BACKEND 注册唯一一个本地引擎。
+
+        本地后端启动时二选一（不做运行时互切，避免同时占用两份内存）：
+          matcha      -> 扫描 models/ 下的 sherpa-onnx 模型（旧行为）
+          cosyvoice2  -> 注册指向独立进程 8003 的 CosyVoice2 引擎
+        无论哪种，edge 始终可用，运行时仍可在 edge 与本地引擎之间切换。
+        """
         edge_voice = getattr(self.server, "VOICE", "zh-CN-XiaoxiaoNeural")
         edge_spec = EngineSpec("edge", "Edge TTS（微软在线）", "edge",
                                voice=edge_voice, note="需外网 · 音色丰富")
         self.register(edge_spec, EdgeAdapter(edge_spec, self.server))
+
+        backend = os.getenv("TTS_LOCAL_BACKEND", "matcha").strip().lower()
+        print(f"[tts-registry] 本地后端: {backend}", flush=True)
+
+        if backend in ("cosyvoice2", "cosyvoice"):
+            spec = EngineSpec("local/cosyvoice2", "本地 · CosyVoice2", "local",
+                              model_dir=os.getenv("TTS_COSY_MODEL_DIR", ""),
+                              note="离线 · GPU · 音色克隆/流式")
+            self.register(spec, CosyVoiceAdapter(spec))
+            print("[tts-registry] 注册本地引擎: local/cosyvoice2（独立进程 8003）", flush=True)
+            return
 
         if not os.path.isdir(MODELS_DIR):
             return
