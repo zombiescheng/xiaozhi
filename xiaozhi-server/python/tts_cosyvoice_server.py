@@ -49,12 +49,17 @@ from singleton import acquire_singleton
 _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LISTEN = os.getenv("TTS_COSY_LISTEN", "127.0.0.1")
 PORT = int(os.getenv("TTS_COSY_PORT", "8003"))
-MODEL_DIR = os.getenv("TTS_COSY_MODEL_DIR", os.path.join(_ROOT, "models", "cosyvoice2"))
+MODEL_DIR = os.getenv("TTS_COSY_MODEL_DIR",
+                      os.path.join(_ROOT, "models", "cosyvoice2", "CosyVoice2-0.5B"))
 REPO_DIR = os.getenv("TTS_COSY_REPO_DIR", os.path.join(_ROOT, "third_party", "CosyVoice"))
-MODE = os.getenv("TTS_COSY_MODE", "sft").strip().lower()
+# CosyVoice2-0.5B 是纯 zero-shot 模型，没有预置音色（list_available_spks() 为空），
+# 所以默认必须用 zero_shot + 参考音频；sft 仅 CosyVoice-300M-SFT 等模型支持。
+MODE = os.getenv("TTS_COSY_MODE", "zero_shot").strip().lower()
 SPK = os.getenv("TTS_COSY_SPK", "中文女")
 PROMPT_TEXT = os.getenv("TTS_COSY_PROMPT_TEXT", "希望你以后能够做的比我还好呦。")
-PROMPT_WAV = os.getenv("TTS_COSY_PROMPT_WAV", "")
+# 默认参考音频用 CosyVoice 源码自带的官方示例（克隆一个中文女声）
+_DEFAULT_PROMPT_WAV = os.path.join(REPO_DIR, "asset", "zero_shot_prompt.wav")
+PROMPT_WAV = os.getenv("TTS_COSY_PROMPT_WAV", _DEFAULT_PROMPT_WAV)
 FP16 = os.getenv("TTS_COSY_FP16", "0") not in ("0", "false", "no")
 LOAD_JIT = os.getenv("TTS_COSY_LOAD_JIT", "0") not in ("0", "false", "no")
 LOAD_TRT = os.getenv("TTS_COSY_LOAD_TRT", "0") not in ("0", "false", "no")
@@ -104,6 +109,15 @@ def get_model():
 
             if not os.path.isdir(MODEL_DIR):
                 raise FileNotFoundError(f"CosyVoice2 模型目录不存在: {MODEL_DIR}")
+
+            # CPU 版 torch：限制线程数，避免与宿主其他进程抢核（GPU 版无此问题）
+            try:
+                import torch
+                if not torch.cuda.is_available():
+                    torch.set_num_threads(int(os.getenv("TTS_COSY_THREADS", "4")))
+                    print("[cosyvoice] 检测到 CPU 版 torch，合成会较慢（RTF 可能 >1）", flush=True)
+            except Exception:
+                pass
 
             from cosyvoice.cli.cosyvoice import AutoModel
 

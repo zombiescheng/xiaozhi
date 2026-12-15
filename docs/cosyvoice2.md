@@ -97,16 +97,49 @@ TTS_COSY_PYTHON=C:/Users/<你>/miniconda3/envs/cosyvoice/python.exe
 
 ## 四、推理模式
 
-- **sft（默认）**：`inference_sft(text, spk)`，预置音色（中文女/中文男等），无需参考音频，最省事。
-- **zero_shot（音色克隆）**：`inference_zero_shot(text, prompt_text, prompt_wav)`，
-  参考音频 3 秒左右即可克隆任意音色。设置：
+**重要**：`CosyVoice2-0.5B` 是**纯零样本模型**，`list_available_spks()` 返回空，
+**不支持 sft 预置音色**。所以本服务默认 `TTS_COSY_MODE=zero_shot`，必须提供参考音频。
+
+- **zero_shot（默认，音色克隆）**：`inference_zero_shot(text, prompt_text, prompt_wav)`。
+  默认参考音频用 CosyVoice 源码自带的 `asset/zero_shot_prompt.wav`（一个中文女声），
+  对应文本「希望你以后能够做的比我还好呦。」。换成你自己的音色：
   ```
-  TTS_COSY_MODE=zero_shot
-  TTS_COSY_PROMPT_WAV=E:/path/to/your/voice.wav
+  TTS_COSY_PROMPT_WAV=E:/path/to/your/voice.wav   # 3 秒左右清晰人声
   TTS_COSY_PROMPT_TEXT=参考音频对应的文字
   ```
 - **方言/情感**：CosyVoice2 还支持 `inference_instruct2`（如「用四川话说这句话」），
   当前 adapter 未暴露，需要的话可扩展 HTTP 接口的 `instruct` 字段。
+
+## 四·五、CPU vs GPU（实测数据，务必看）
+
+本项目当前安装的是 **CPU 版 torch**（CUDA wheel 下载太慢，先跑通链路）：
+
+| 指标 | CPU 版实测 | GPU 版预期 |
+|---|---|---|
+| 模型冷加载 | ~130–160s | ~10–30s |
+| 合成一段 2–4s 音频 | ~15–30s（RTF 6–8） | <1s（RTF<1） |
+| 是否可实时对话 | ❌ 不行（延迟太高） | ✅ 可以 |
+
+**CPU 版只够验证功能/音质，不能用于实时语音助手。** 要用在设备上，必须换 CUDA 版 torch：
+
+```bash
+# 卸载 CPU 版，装 CUDA 12.1 版（约 2.2GB，从 download.pytorch.org/whl/cu121）
+.venv-cosy/Scripts/python.exe -m pip uninstall torch torchaudio -y
+.venv-cosy/Scripts/python.exe -m pip install torch==2.3.1 torchaudio==2.3.1 \
+  --index-url https://download.pytorch.org/whl/cu121
+# 验证
+.venv-cosy/Scripts/python.exe -c "import torch; print(torch.cuda.is_available())"  # 应为 True
+```
+
+装好后 `TTS_COSY_FP16=1` 可进一步提速（3060 Ti 支持）。
+
+## 四·六、本机已验证结果（2026-12-15）
+
+- 8003 服务 `/healthz` 正常，模型加载后 `loaded=true`、采样率 24000。
+- `/tts/stream` 单句产出 21–22 个 16kHz/60ms Opus 帧，`done` 行正确。
+- 8002（cosyvoice2 后端）可运行时切到 `local/cosyvoice2`，并桥接 8003 完成流式合成。
+- Go 后台 `/api/admin/tts` 能看到 `edge` + `local/cosyvoice2`，试听 API 返回有效 WAV。
+- 试听样本：`xiaozhi-server/logs/cosyvoice_preview.wav`（可直接播放对比音质）。
 
 ## 五、验证
 

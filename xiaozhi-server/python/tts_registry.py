@@ -335,7 +335,7 @@ class EngineRegistry:
         if backend in ("cosyvoice2", "cosyvoice"):
             spec = EngineSpec("local/cosyvoice2", "本地 · CosyVoice2", "local",
                               model_dir=os.getenv("TTS_COSY_MODEL_DIR", ""),
-                              note="离线 · GPU · 音色克隆/流式")
+                              note="离线 · GPU 推荐 · 音色克隆/流式")
             self.register(spec, CosyVoiceAdapter(spec))
             print("[tts-registry] 注册本地引擎: local/cosyvoice2（独立进程 8003）", flush=True)
             return
