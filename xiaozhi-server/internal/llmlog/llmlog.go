@@ -31,7 +31,9 @@ type Entry struct {
 	Attempt      int             `json:"attempt"` // 第几次尝试（首轮超时换连接重试时会 >1）
 	Model        string          `json:"model"`
 	BaseURL      string          `json:"base_url"`
-	Status       string          `json:"status"` // ok / error / canceled
+	Channel      string          `json:"channel,omitempty"` // 渠道名称（多渠道路由）
+	Role         string          `json:"role,omitempty"`    // primary / backup / test
+	Status       string          `json:"status"`            // ok / error / canceled
 	Error        string          `json:"error,omitempty"`
 	Request      json.RawMessage `json:"request,omitempty"`
 	Response     string          `json:"response,omitempty"`

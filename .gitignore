@@ -9,6 +9,8 @@ xiaozhi-server/models/*
 
 # 私有音源脚本（用户的核心资产，不入库）
 my-source.js
+# 后台「自定义源管理」上传的脚本与元数据（含 API Key，敏感，不入库）
+xiaozhi-server/music-source/data/
 
 # 运行时数据（对话记录、服务日志等）
 xiaozhi-server/data/
@@ -23,6 +25,7 @@ __pycache__/
 .venv/
 venv/
 .venv-cosy/
+.venv-cosy-cuda/
 .tools/
 # CosyVoice2 源码（大，按 docs/cosyvoice2.md 自行 clone，不入库）
 xiaozhi-server/third_party/

@@ -4,6 +4,7 @@ package main
 import (
 	"context"
 	"flag"
+	"fmt"
 	"io"
 	"log"
 	"net/http"
@@ -19,6 +20,7 @@ import (
 	"github.com/local/xiaozhi-server/internal/config"
 	"github.com/local/xiaozhi-server/internal/history"
 	"github.com/local/xiaozhi-server/internal/music"
+	"github.com/local/xiaozhi-server/internal/musiccall"
 	"github.com/local/xiaozhi-server/internal/pipeline"
 	"github.com/local/xiaozhi-server/internal/protocol"
 	"github.com/local/xiaozhi-server/internal/tool"
@@ -50,20 +52,30 @@ func main() {
 	_ = caps.Register(capability.NewMockASR())
 	_ = caps.Register(capability.NewSherpaHTTPASR())
 	_ = caps.Register(capability.NewOpenAILLM())
+	_ = caps.Register(capability.NewAnthropicLLM())
 	_ = caps.Register(capability.NewMockLLM())
 	_ = caps.Register(capability.NewMockTTS())
 	_ = caps.Register(capability.NewHTTPTTS())
 
 	mustSelect(caps, capability.KindASR, cfg.Capabilities.ASR.Provider)
-	mustSelect(caps, capability.KindLLM, cfg.Capabilities.LLM.Provider)
 	mustSelect(caps, capability.KindTTS, cfg.Capabilities.TTS.Provider)
+
+	// LLM：多渠道路由（主用必选 + 备用可选；主用失败时自动切换备用）。
+	ctx := context.Background()
+	llmRouter, err := buildLLMRouter(ctx, cfg.Capabilities.LLM)
+	if err != nil {
+		log.Fatalf("LLM 初始化失败: %v", err)
+	}
+	if err := caps.Register(llmRouter); err != nil {
+		log.Fatalf("注册 LLM 路由失败: %v", err)
+	}
+	mustSelect(caps, capability.KindLLM, llmRouter.Name())
 
 	initCfg := map[capability.Kind]capability.Config{
 		capability.KindASR: capability.Config(cfg.Capabilities.ASR.AsMap()),
-		capability.KindLLM: capability.Config(cfg.Capabilities.LLM.AsMap()),
+		capability.KindLLM: nil, // 路由内部渠道已在 buildLLMRouter 中初始化
 		capability.KindTTS: capability.Config(cfg.Capabilities.TTS.AsMap()),
 	}
-	ctx := context.Background()
 	if err := caps.InitAll(ctx, initCfg); err != nil {
 		log.Fatalf("能力初始化失败: %v", err)
 	}
@@ -143,6 +155,17 @@ func main() {
 	}
 	log.Printf("对话记录: %s（当前 %d 条）", histPath, histStore.Count())
 
+	// ---------- 音乐调用结构化日志（独立于对话历史） ----------
+	callsPath := cfg.Music.CallsFile
+	if callsPath == "" {
+		callsPath = "data/music_calls.jsonl"
+	}
+	callStore, err := musiccall.New(callsPath, cfg.Music.MaxCallRecords)
+	if err != nil {
+		log.Fatalf("音乐调用日志存储初始化失败: %v", err)
+	}
+	log.Printf("音乐调用日志: %s（当前 %d 条）", callsPath, callStore.Count())
+
 	// ---------- 管线（先无 sender 构造，WS 层为每个连接注入） ----------
 	// VAD：auto 模式下设备端不判停，由 Python Silero VAD 服务端做端点检测。
 	vadClient := capability.NewVADHTTPClient("http://127.0.0.1:8001/vad")
@@ -150,7 +173,7 @@ func main() {
 	// 走对话同一条音频通道下发给设备 —— 普通固件也能出声，无需音乐固件。
 	musicAudio := capability.NewMusicAudioHTTP("http://127.0.0.1:8002")
 	pipe := pipeline.New(caps, tools, codec, nil, cfg.Session.MemoryTurns).
-		SetHistory(histStore).SetVAD(vadClient).SetMusicAudio(musicAudio)
+		SetHistory(histStore).SetVAD(vadClient).SetMusicAudio(musicAudio).SetMusicCalls(callStore)
 
 	// ---------- HTTP 路由：OTA + WS ----------
 	mux := http.NewServeMux()
@@ -165,7 +188,7 @@ func main() {
 
 	// 管理 API（真实运行时数据）
 	adminAPI := admin.New(caps, tools, devices, cfg, *cfgPath, "M1/M2").
-		SetHistory(histStore).SetMusic(musicClient, musicStore).SetLogBuffer(logBuf).
+		SetHistory(histStore).SetMusic(musicClient, musicStore).SetMusicCalls(callStore).SetLogBuffer(logBuf).
 		SetWeather(weatherHolder, ipLocator, wcfg)
 	adminAPI.Register(mux)
 
@@ -232,4 +255,48 @@ func mustSelect(r *capability.Registry, kind capability.Kind, name string) {
 		log.Fatalf("选择能力 %s/%s 失败: %v", kind, name, err)
 	}
 	log.Printf("启用能力: %s/%s", kind, name)
+}
+
+// channelSpec 把 config.LLMChannel 转成 capability 层构造参数（解析出真实 Key）。
+func channelSpec(ch config.LLMChannel) capability.LLMChannelSpec {
+	return capability.LLMChannelSpec{
+		ID:       ch.ID,
+		Name:     ch.Name,
+		Provider: ch.Provider,
+		Protocol: ch.Protocol,
+		BaseURL:  ch.BaseURL,
+		Model:    ch.Model,
+		APIKey:   ch.EffectiveKey(),
+	}
+}
+
+// buildLLMRouter 按多渠道路由配置构造 LLM 路由实例。
+// 主用渠道缺失或初始化失败视为致命错误；备用渠道失败仅告警并降级为仅使用主用。
+func buildLLMRouter(ctx context.Context, cfg config.LLMConfig) (*capability.FailoverLLM, error) {
+	pc := cfg.PrimaryChannel()
+	if pc == nil {
+		return nil, fmt.Errorf("未配置主用渠道（请在 config.yaml 的 capabilities.llm 或管理台「LLM 配置」页配置）")
+	}
+	primary, err := capability.BuildLLM(ctx, channelSpec(*pc), "primary")
+	if err != nil {
+		return nil, fmt.Errorf("主用渠道「%s」: %w", pc.Name, err)
+	}
+	var backup capability.LLM
+	backupName := ""
+	if bc := cfg.BackupChannel(); bc != nil {
+		b, berr := capability.BuildLLM(ctx, channelSpec(*bc), "backup")
+		if berr != nil {
+			log.Printf("[llm] 备用渠道「%s」初始化失败，已忽略（仅使用主用）: %v", bc.Name, berr)
+		} else {
+			backup = b
+			backupName = bc.Name
+		}
+	}
+	router := capability.NewFailoverLLM(primary, backup, pc.Name, backupName)
+	if backupName == "" {
+		backupName = "未设置"
+	}
+	log.Printf("[llm] 多渠道路由就绪: 主用=%s(%s/%s) 备用=%s 渠道总数=%d",
+		pc.Name, pc.Protocol, pc.Model, backupName, len(cfg.Channels))
+	return router, nil
 }

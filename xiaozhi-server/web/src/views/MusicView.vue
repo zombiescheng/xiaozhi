@@ -118,7 +118,7 @@ onMounted(load)
         后台缓存直链、下发 <code>/api/stream/&#123;id&#125;</code> 给设备 → 设备从后台拉流播放。<br />
         <b>设备侧要求</b>：ESP32 需烧录支持 <code>play_url</code> 的音乐固件（xiaozhi-esp32-music-player），
         建议 PSRAM ≥ 8MB。M1/M2 阶段用现有官方固件即可，M3 播放才需要重烧。<br />
-        <b>音源自由</b>：源脚本即 PoC 验证过的 <code>my-source.js</code>，换源只需替换该脚本并重启音源服务，Go 后台零改动。<br />
+        <b>音源自由</b>：在左侧「自定义源管理」页可上传脚本 / URL 导入、批量启用禁用，无需重启即时生效；解析顺序为「外部源 → 自定义源 → 网易官方」。<br />
         <b>启动音源服务</b>：<code>cd music-source && node server.mjs</code>（或双击「启动音源服务.bat」），端口 8010。
       </div>
       <div v-if="msg" class="hint">{{ msg }}</div>

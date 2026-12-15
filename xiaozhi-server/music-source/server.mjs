@@ -29,6 +29,8 @@ import http from 'node:http'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import * as sources from './sources.mjs'
+import * as settings from './settings.mjs'
 
 // ---- .env 注入 ----
 // 音源 Key 属于私有凭据，放在 xiaozhi-server/.env（不入库），不写进任何入库文件。
@@ -97,8 +99,10 @@ function headers(extra = {}) {
 
 // ---- 缓存 ----
 const searchCache = new Map() // keyword -> { at, songs }
-const urlCache = new Map()    // id -> { at, url, probeOnly }
-const songMeta = new Map()    // id -> { name, singer }
+const urlCache = new Map()    // key -> { at, url, probeOnly }
+const songMeta = new Map()    // key -> { name, singer, platform, songInfo }
+// songInfoCache: 搜索返回的每首歌用 infoKey 关联其平台解析所需的原始字段（hash/songmid/typeUrl 等）
+const songInfoCache = new Map()
 const SEARCH_TTL = 10 * 60 * 1000
 const URL_TTL = 20 * 60 * 1000 // 网易 CDN 直链有时效，缓存别放太久
 
@@ -116,6 +120,67 @@ async function readBody(req) {
   for await (const c of req) chunks.push(c)
   if (!chunks.length) return {}
   try { return JSON.parse(Buffer.concat(chunks).toString('utf8')) } catch { return {} }
+}
+
+// ---- 后台自定义源管理 API ----
+// 前端只访问 Go 后台（同源），Go 后台把这些请求转发到这里。
+async function handleSources(url, req, res) {
+  const p = url.pathname
+  try {
+    if (p === '/sources' && req.method === 'GET') {
+      return sendJSON(res, 200, { ok: true, sources: sources.list(), summary: sources.summary() })
+    }
+    if (p === '/sources/validate' && req.method === 'POST') {
+      const { code } = await readBody(req)
+      const r = await sources.validate(code)
+      return sendJSON(res, 200, { ok: true, ...r })
+    }
+    if (p === '/sources/upload' && req.method === 'POST') {
+      const { code, fileName, visibility } = await readBody(req)
+      const item = await sources.add({ code, fileName, origin: 'upload', visibility })
+      clearResolveCaches()
+      return sendJSON(res, 200, { ok: true, source: item })
+    }
+    if (p === '/sources/import-url' && req.method === 'POST') {
+      const { url: remote, visibility } = await readBody(req)
+      const item = await sources.importFromUrl({ url: remote, visibility })
+      clearResolveCaches()
+      return sendJSON(res, 200, { ok: true, source: item })
+    }
+    if (p === '/sources/batch' && req.method === 'POST') {
+      const { ids, action } = await readBody(req)
+      const r = sources.batch({ ids: Array.isArray(ids) ? ids : [], action })
+      clearResolveCaches()
+      return sendJSON(res, 200, { ok: true, ...r })
+    }
+    if (p === '/sources/code' && req.method === 'GET') {
+      const id = url.searchParams.get('id') || ''
+      const r = sources.getCode(id)
+      if (!r) return sendJSON(res, 404, { ok: false, error: '源不存在' })
+      return sendJSON(res, 200, { ok: true, ...r })
+    }
+    if (p === '/sources/update' && req.method === 'POST') {
+      const { id, code } = await readBody(req)
+      const item = await sources.update({ id, code })
+      if (!item) return sendJSON(res, 404, { ok: false, error: '源不存在' })
+      clearResolveCaches()
+      return sendJSON(res, 200, { ok: true, source: item })
+    }
+    if (p === '/sources/delete' && req.method === 'POST') {
+      const { id } = await readBody(req)
+      const r = sources.remove(id)
+      clearResolveCaches()
+      return sendJSON(res, 200, { ok: true, removed: !!r, error: r ? '' : '源不存在' })
+    }
+    return sendJSON(res, 404, { ok: false, error: 'not found' })
+  } catch (e) {
+    return sendJSON(res, 200, { ok: false, error: e?.message || String(e) })
+  }
+}
+
+function clearResolveCaches() {
+  // 源变更后清掉直链缓存，避免继续用旧源的直链
+  urlCache.clear()
 }
 
 // ---- 关键词清洗 ----
@@ -202,15 +267,23 @@ async function lxResolve(id, quality = '320k') {
 }
 
 // 探测单首是否有官方直链（只发 HEAD，不下载内容）
-async function probeUrl(id) {
+async function probeUrl(id, quality = '') {
   const cached = urlCache.get(id)
   if (cached && Date.now() - cached.at < URL_TTL) return cached.url
+  const q = quality || settings.current().default_quality
 
-  // 1) 外部音源优先：它能覆盖网易云匿名接口不给的版权曲
-  const lxUrl = await lxResolve(id)
+  // 1) 外部音源优先（旧 .env 单源通道，保留兼容）
+  const lxUrl = await lxResolve(id, q)
   if (lxUrl) {
     urlCache.set(id, { at: Date.now(), url: lxUrl, from: 'lx' })
     return lxUrl
+  }
+
+  // 1.5) 后台自定义源（可管理，多源按启用顺序尝试）
+  const custom = await sources.resolveUrl(id, q)
+  if (custom?.url) {
+    urlCache.set(id, { at: Date.now(), url: custom.url, from: 'custom' })
+    return custom.url
   }
 
   // 2) 网易官方直链兜底
@@ -249,7 +322,55 @@ async function annotatePlayable(songs) {
   return [...playable, ...unplayable, ...rest]
 }
 
-async function doSearch(keyword) {
+// infoKey：平台+songmid 组成，作为搜索结果 ↔ 解析请求的关联键。
+function infoKey(platform, songmid) {
+  return `${platform}:${songmid}`
+}
+
+// 缓存某首歌的平台解析信息，供 /url 取回（不返回给浏览器）
+function rememberSong(platform, song) {
+  const key = infoKey(platform, song.songmid || song.id)
+  songMeta.set(key, {
+    name: song.name, singer: song.singer, platform,
+    songmid: song.songmid || song.id, hash: song.hash || '',
+    songInfo: song._raw || song,
+  })
+  return key
+}
+
+// 非网易平台搜索：走 inki api.search(platform, kw)
+async function doSearchPlatform(keyword, platform) {
+  const cacheKey = `${platform}::${keyword}`
+  const cached = searchCache.get(cacheKey)
+  if (cached && Date.now() - cached.at < SEARCH_TTL) return cached.songs
+
+  for (const kw of keywordCandidates(keyword)) {
+    let songs
+    try {
+      songs = await sources.searchPlatform(platform, kw, { limit: 20, withRaw: true })
+    } catch (e) {
+      console.warn(`[music-source] [${platform}] 搜索「${kw}」失败: ${e.message}`)
+      continue
+    }
+    if (!songs.length) continue
+
+    // 存原始 songInfo，生成 info_key；对外响应去掉 _raw
+    const out = songs.map((s) => {
+      const key = rememberSong(platform, s)
+      const { _raw, ...rest } = s
+      return { ...rest, info_key: key, playable: undefined }
+    })
+    searchCache.set(cacheKey, { at: Date.now(), songs: out })
+    console.log(`[music-source] [${platform}] 搜索「${kw}」命中 ${out.length} 首`)
+    return out
+  }
+  console.log(`[music-source] [${platform}] 搜索「${keyword}」无结果`)
+  return []
+}
+
+async function doSearch(keyword, platform = 'wy') {
+  if (platform && platform !== 'wy') return doSearchPlatform(keyword, platform)
+
   const cached = searchCache.get(keyword)
   if (cached && Date.now() - cached.at < SEARCH_TTL) return cached.songs
 
@@ -264,6 +385,10 @@ async function doSearch(keyword) {
     if (!songs.length) continue
 
     const annotated = await annotatePlayable(songs)
+    // 网易官方曲目也记住 meta（兼容 info_key 缺失的旧请求）
+    for (const s of annotated) {
+      songMeta.set(String(s.id), { name: s.name, singer: s.singer, platform: 'wy' })
+    }
     // 只统计真正探测过的条目：未探测的 playable 是 undefined，不能算成“可播”。
     const probedOK = annotated.filter(s => s.playable === true).length
     const probedBad = annotated.filter(s => s.playable === false).length
@@ -275,10 +400,22 @@ async function doSearch(keyword) {
   return []
 }
 
-async function doResolve(id) {
+async function doResolve(id, { platform = 'wy', quality = '', infoKey: ikey = '' } = {}) {
+  // 非网易平台：用搜索时记住的原始 songInfo 调对应源的 getMusicUrl
+  if (platform && platform !== 'wy') {
+    const cacheKey = ikey || infoKey(platform, id)
+    const meta = songMeta.get(cacheKey) || {}
+    const songInfo = meta.songInfo
+    if (!songInfo) throw new Error(`缺少 [${platform}] 曲目的解析信息，请重新搜索`)
+    const q = quality || settings.current().default_quality
+    const r = await sources.resolveWithPlatform(platform, { ...songInfo, sourceId: meta.sourceId }, q)
+    if (!r) throw new Error(`[${settings.PLATFORM_LABELS[platform] || platform}] 音源未能解析该曲目，试试换一首或换个平台`)
+    return { url: r.url, from: r.from, quality: r.quality }
+  }
+
   const cached = urlCache.get(id)
   if (cached && Date.now() - cached.at < URL_TTL) return { url: cached.url, from: cached.from || 'netease' }
-  const url = await probeUrl(id)
+  const url = await probeUrl(id, quality)
   if (!url) {
     const hint = lxState.configured
       ? `（外部音源：${lxState.lastError || '未返回直链'}）`
@@ -319,21 +456,52 @@ const server = http.createServer(async (req, res) => {
           lastError: lxState.lastError,
           lastOKAt: lxState.lastOKAt ? new Date(lxState.lastOKAt).toISOString() : '',
         },
+        custom_sources: sources.summary(),
+        preferences: {
+          default_platform: settings.current().default_platform,
+          default_quality: settings.current().default_quality,
+        },
       })
     }
+    if (url.pathname.startsWith('/sources')) {
+      return await handleSources(url, req, res)
+    }
+    if (url.pathname === '/settings') {
+      if (req.method === 'GET') return sendJSON(res, 200, { ok: true, ...settings.get() })
+      if (req.method === 'POST') {
+        const body = await readBody(req)
+        try {
+          return sendJSON(res, 200, { ok: true, ...settings.update(body) })
+        } catch (e) {
+          return sendJSON(res, 200, { ok: false, error: e.message })
+        }
+      }
+    }
     if (url.pathname === '/search' && req.method === 'POST') {
-      const { keyword } = await readBody(req)
+      const { keyword, platform } = await readBody(req)
       if (!keyword) return sendJSON(res, 400, { error: 'keyword required' })
-      const songs = await doSearch(String(keyword))
-      return sendJSON(res, 200, { keyword, count: songs.length, songs })
+      const plat = String(platform || settings.current().default_platform || 'wy')
+      const songs = await doSearch(String(keyword), plat)
+      return sendJSON(res, 200, { keyword, platform: plat, count: songs.length, songs })
     }
     if (url.pathname === '/url' && req.method === 'POST') {
-      const { id } = await readBody(req)
-      if (!id) return sendJSON(res, 400, { error: 'id required' })
+      const { id, platform, quality, info_key } = await readBody(req)
+      if (!id && !info_key) return sendJSON(res, 400, { error: 'id required' })
+      const cur = settings.current()
+      const plat = String(platform || cur.default_platform || 'wy')
       try {
-        const { url: u, from } = await doResolve(String(id))
-        const meta = songMeta.get(String(id)) || {}
-        return sendJSON(res, 200, { ok: true, url: u, source: from, quality: from === 'lx' ? '320k' : '128k', name: meta.name || '', singer: meta.singer || '' })
+        const r = await doResolve(String(id || ''), {
+          platform: plat,
+          quality: quality || cur.default_quality,
+          infoKey: info_key || '',
+        })
+        const meta = songMeta.get(info_key || infoKey(plat, id)) || songMeta.get(String(id)) || {}
+        return sendJSON(res, 200, {
+          ok: true, url: r.url, source: r.from,
+          quality: r.quality || (r.from === 'lx' ? '320k' : cur.default_quality),
+          platform: plat,
+          name: meta.name || '', singer: meta.singer || '',
+        })
       } catch (e) {
         return sendJSON(res, 200, { ok: false, error: e.message })
       }

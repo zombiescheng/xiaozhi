@@ -18,12 +18,22 @@ capabilities:
     language: zh
     url: "http://127.0.0.1:8001/transcribe"
     model_path: "./models/sensevoice/model.int8.onnx"
-  # OpenAI 兼容接口：DeepSeek / 通义 / 硅基流动 / OpenAI 均可
+  # LLM 多渠道路由（可在管理台「LLM 配置」页可视化配置，保存后热生效）
+  # channels 可配置多个渠道；primary 主用（必选，唯一），backup 备用（可选，唯一，主用失败时自动切换）。
+  # provider 归类：zhipu(智谱) / deepseek / qwen(通义千问) / custom(自定义)；proto 协议：openai / anthropic。
+  # 兼容旧版单渠道写法（provider: openai + base_url + model + api_key_env），启动时自动迁移成一条渠道。
   llm:
-    provider: openai
-    base_url: "https://api.deepseek.com/v1"
-    model: "deepseek-chat"
-    api_key_env: LLM_API_KEY
+    primary: "deepseek-main"
+    backup: ""
+    channels:
+      - id: "deepseek-main"
+        name: "DeepSeek"
+        provider: "deepseek"
+        protocol: "openai"
+        base_url: "https://api.deepseek.com/v1"
+        model: "deepseek-chat"
+        api_key: ""
+        api_key_env: "LLM_API_KEY"
   # mock = 自检；http = 外部 TTS 服务
   tts:
     provider: mock

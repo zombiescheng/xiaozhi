@@ -103,7 +103,7 @@ type ProtocolConfig struct {
 // CapabilityConfig 三类核心能力的 provider 选择。
 type CapabilityConfig struct {
 	ASR ProviderConfig `yaml:"asr"`
-	LLM ProviderConfig `yaml:"llm"`
+	LLM LLMConfig      `yaml:"llm"`
 	TTS ProviderConfig `yaml:"tts"`
 }
 
@@ -130,6 +130,237 @@ func (p ProviderConfig) EngineName() string {
 		return p.Engine
 	}
 	return "edge"
+}
+
+// ---------- LLM 多渠道配置 ----------
+
+// LLMChannel 一个可独立调用的 LLM 渠道配置。
+// Provider 决定界面归类与默认值；Protocol 决定实际报文协议（openai / anthropic）。
+type LLMChannel struct {
+	ID        string `yaml:"id" json:"id"`
+	Name      string `yaml:"name" json:"name"`
+	Provider  string `yaml:"provider" json:"provider"` // zhipu | deepseek | qwen | custom | mock
+	Protocol  string `yaml:"protocol" json:"protocol"` // openai | anthropic | mock
+	BaseURL   string `yaml:"base_url" json:"base_url"`
+	Model     string `yaml:"model" json:"model"`
+	APIKey    string `yaml:"api_key" json:"api_key"`                             // 管理台保存的 key（本地明文存储，优先于环境变量）
+	APIKeyEnv string `yaml:"api_key_env,omitempty" json:"api_key_env,omitempty"` // 兼容旧配置的 key 环境变量名
+}
+
+// EffectiveKey 返回渠道实际可用的密钥：管理台保存值优先，回退环境变量。
+func (c LLMChannel) EffectiveKey() string {
+	if c.APIKey != "" {
+		return c.APIKey
+	}
+	if c.APIKeyEnv != "" {
+		return os.Getenv(c.APIKeyEnv)
+	}
+	return ""
+}
+
+// IsMock 是否为自检用 Mock 渠道（不需要 Base URL / Key）。
+func (c LLMChannel) IsMock() bool {
+	return c.Provider == "mock" || c.Protocol == "mock"
+}
+
+// LLMConfig 多渠道路由配置：channels 可配置多个渠道，primary 指定唯一主用（必选），
+// backup 指定唯一备用（可选）。以下 legacy 字段仅用于兼容旧版单渠道 config.yaml，
+// Load 时自动迁移到 channels，之后内存中不再保留。
+type LLMConfig struct {
+	Primary  string       `yaml:"primary"`
+	Backup   string       `yaml:"backup,omitempty"`
+	Channels []LLMChannel `yaml:"channels,omitempty"`
+
+	Provider  string `yaml:"provider,omitempty"`
+	BaseURL   string `yaml:"base_url,omitempty"`
+	Model     string `yaml:"model,omitempty"`
+	APIKey    string `yaml:"api_key,omitempty"`
+	APIKeyEnv string `yaml:"api_key_env,omitempty"`
+}
+
+// Channel 按 ID 查找渠道，不存在返回 nil。
+func (l LLMConfig) Channel(id string) *LLMChannel {
+	if id == "" {
+		return nil
+	}
+	for i := range l.Channels {
+		if l.Channels[i].ID == id {
+			return &l.Channels[i]
+		}
+	}
+	return nil
+}
+
+// PrimaryChannel 返回主用渠道，未配置或不存在时返回 nil。
+func (l LLMConfig) PrimaryChannel() *LLMChannel { return l.Channel(l.Primary) }
+
+// BackupChannel 返回备用渠道，未配置或不存在时返回 nil。
+func (l LLMConfig) BackupChannel() *LLMChannel {
+	if l.Backup == "" {
+		return nil
+	}
+	return l.Channel(l.Backup)
+}
+
+// LLMProviderLabel 返回供应商的中文展示名。
+func LLMProviderLabel(provider string) string {
+	switch provider {
+	case "zhipu":
+		return "智谱"
+	case "deepseek":
+		return "DeepSeek"
+	case "qwen":
+		return "通义千问"
+	case "mock":
+		return "Mock 自检"
+	default:
+		return "自定义"
+	}
+}
+
+// inferLLMProvider 从旧版 provider + base_url 推断新渠道的供应商归类。
+func inferLLMProvider(provider, baseURL string) string {
+	if strings.EqualFold(strings.TrimSpace(provider), "mock") {
+		return "mock"
+	}
+	u := strings.ToLower(baseURL)
+	switch {
+	case strings.Contains(u, "deepseek"):
+		return "deepseek"
+	case strings.Contains(u, "bigmodel") || strings.Contains(u, "zhipu"):
+		return "zhipu"
+	case strings.Contains(u, "dashscope") || strings.Contains(u, "aliyuncs"):
+		return "qwen"
+	default:
+		return "custom"
+	}
+}
+
+// normalize 补齐缺省值，并把旧版单渠道配置迁移为 channels 中的一条渠道。
+func (l *LLMConfig) normalize() {
+	if len(l.Channels) == 0 && (l.Provider != "" || l.BaseURL != "" || l.Model != "" || l.APIKey != "" || l.APIKeyEnv != "") {
+		provider := inferLLMProvider(l.Provider, l.BaseURL)
+		protocol := "openai"
+		if provider == "mock" {
+			protocol = "mock"
+		}
+		ch := LLMChannel{
+			ID:        "default",
+			Name:      LLMProviderLabel(provider),
+			Provider:  provider,
+			Protocol:  protocol,
+			BaseURL:   l.BaseURL,
+			Model:     l.Model,
+			APIKey:    l.APIKey,
+			APIKeyEnv: l.APIKeyEnv,
+		}
+		if provider == "mock" {
+			ch.BaseURL, ch.Model = "", ""
+		}
+		l.Channels = []LLMChannel{ch}
+		if l.Primary == "" {
+			l.Primary = ch.ID
+		}
+	}
+	// 旧字段已迁移，清空避免与 channels 双写不一致
+	l.Provider, l.BaseURL, l.Model, l.APIKey, l.APIKeyEnv = "", "", "", "", ""
+
+	used := make(map[string]bool, len(l.Channels))
+	for i := range l.Channels {
+		ch := &l.Channels[i]
+		ch.Provider = strings.ToLower(strings.TrimSpace(ch.Provider))
+		ch.Protocol = strings.ToLower(strings.TrimSpace(ch.Protocol))
+		if ch.Provider == "" {
+			ch.Provider = "custom"
+		}
+		if ch.Protocol == "" {
+			if ch.Provider == "mock" {
+				ch.Protocol = "mock"
+			} else {
+				ch.Protocol = "openai"
+			}
+		}
+		if ch.ID == "" {
+			for n := i + 1; ; n++ {
+				id := fmt.Sprintf("ch-%d", n)
+				if !used[id] {
+					ch.ID = id
+					break
+				}
+			}
+		}
+		used[ch.ID] = true
+		if strings.TrimSpace(ch.Name) == "" {
+			ch.Name = LLMProviderLabel(ch.Provider)
+		}
+	}
+	if l.Primary == "" && len(l.Channels) > 0 {
+		l.Primary = l.Channels[0].ID
+	}
+	if l.Backup == l.Primary {
+		l.Backup = ""
+	}
+}
+
+// Validate 校验多渠道配置：主用必选且只能有一个，备用可选且最多一个（字段本身保证唯一）。
+func (l LLMConfig) Validate() error {
+	if len(l.Channels) == 0 {
+		return fmt.Errorf("请至少配置一个 LLM 渠道")
+	}
+	seen := make(map[string]bool, len(l.Channels))
+	for i := range l.Channels {
+		ch := &l.Channels[i]
+		switch ch.Provider {
+		case "zhipu", "deepseek", "qwen", "custom", "mock":
+		default:
+			return fmt.Errorf("渠道「%s」的供应商不受支持: %s", ch.Name, ch.Provider)
+		}
+		switch ch.Protocol {
+		case "openai", "anthropic", "mock":
+		default:
+			return fmt.Errorf("渠道「%s」的协议不受支持: %s", ch.Name, ch.Protocol)
+		}
+		if (ch.Provider == "mock") != (ch.Protocol == "mock") {
+			return fmt.Errorf("渠道「%s」的 Mock 类型与协议不匹配", ch.Name)
+		}
+		if ch.ID == "" {
+			return fmt.Errorf("第 %d 个渠道缺少 ID", i+1)
+		}
+		if seen[ch.ID] {
+			return fmt.Errorf("渠道 ID 重复: %s", ch.ID)
+		}
+		seen[ch.ID] = true
+		if strings.TrimSpace(ch.Name) == "" {
+			return fmt.Errorf("渠道「%s」缺少名称", ch.ID)
+		}
+		if ch.IsMock() {
+			continue
+		}
+		if strings.TrimSpace(ch.BaseURL) == "" {
+			return fmt.Errorf("渠道「%s」缺少 Base URL", ch.Name)
+		}
+		if strings.TrimSpace(ch.Model) == "" {
+			return fmt.Errorf("渠道「%s」缺少模型名", ch.Name)
+		}
+		if strings.TrimSpace(ch.EffectiveKey()) == "" {
+			return fmt.Errorf("渠道「%s」缺少 API Key", ch.Name)
+		}
+	}
+	if l.Primary == "" {
+		return fmt.Errorf("必须指定一个主用渠道")
+	}
+	if !seen[l.Primary] {
+		return fmt.Errorf("主用渠道不存在: %s", l.Primary)
+	}
+	if l.Backup != "" {
+		if l.Backup == l.Primary {
+			return fmt.Errorf("备用渠道不能与主用渠道相同")
+		}
+		if !seen[l.Backup] {
+			return fmt.Errorf("备用渠道不存在: %s", l.Backup)
+		}
+	}
+	return nil
 }
 
 // AsMap 转成 capability.Config（map[string]any），供能力插件 Init 使用。
@@ -178,10 +409,12 @@ type HistoryConfig struct {
 
 // MusicConfig 音乐能力配置（M3）。
 type MusicConfig struct {
-	SourceURL   string `yaml:"source_url"`    // Node 音源服务地址，如 http://127.0.0.1:8010
-	PlayBaseURL string `yaml:"play_base_url"` // 下发给设备的本后台地址（局域网 IP），如 http://192.168.1.100:8000
-	Quality     string `yaml:"quality"`       // 默认音质 128k / 320k / flac
-	CacheTTLMin int    `yaml:"cache_ttl_min"` // 播放直链缓存分钟数
+	SourceURL      string `yaml:"source_url"`       // Node 音源服务地址，如 http://127.0.0.1:8010
+	PlayBaseURL    string `yaml:"play_base_url"`    // 下发给设备的本后台地址（局域网 IP），如 http://192.168.1.100:8000
+	Quality        string `yaml:"quality"`          // 默认音质 128k / 320k / flac
+	CacheTTLMin    int    `yaml:"cache_ttl_min"`    // 播放直链缓存分钟数
+	CallsFile      string `yaml:"calls_file"`       // 音乐调用日志 JSONL 路径，空则用 data/music_calls.jsonl
+	MaxCallRecords int    `yaml:"max_call_records"` // 调用日志内存索引最多保留条数
 }
 
 // Load 从文件加载配置，并填充缺省值。
@@ -217,6 +450,7 @@ func (c *Config) defaults() {
 	if c.Session.MemoryTurns == 0 {
 		c.Session.MemoryTurns = 10
 	}
+	c.Capabilities.LLM.normalize()
 	if c.Audio.Codec == "" {
 		c.Audio.Codec = "noop"
 	}
@@ -235,9 +469,9 @@ func (c *Config) defaults() {
 	}
 }
 
-// UpdateLLM 只更新 config.yaml 中 capabilities.llm 的字段，保留其它内容与注释。
-// 用 yaml.Node 做局部修改，避免整份重新 Marshal 丢失注释和格式。
-func UpdateLLM(path string, p ProviderConfig) error {
+// UpdateLLMConfig 用新的多渠道路由配置整体替换 config.yaml 的 capabilities.llm 段，
+// 保留其它段与注释。旧版单渠道字段（provider/base_url/model/...）会随旧 llm 节点一并移除。
+func UpdateLLMConfig(path string, cfg LLMConfig) error {
 	b, err := os.ReadFile(path)
 	if err != nil {
 		return fmt.Errorf("读取配置 %s: %w", path, err)
@@ -249,18 +483,35 @@ func UpdateLLM(path string, p ProviderConfig) error {
 	if len(doc.Content) == 0 {
 		return fmt.Errorf("配置 %s 为空", path)
 	}
-	capsNode := mapChild(doc.Content[0], "capabilities")
+	root := doc.Content[0]
+	capsNode := mapChild(root, "capabilities")
 	if capsNode == nil {
-		return fmt.Errorf("配置 %s 缺少 capabilities 段", path)
+		capsNode = &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
+		setNode(root, "capabilities", capsNode)
 	}
-	llmNode := mapChild(capsNode, "llm")
-	if llmNode == nil {
-		return fmt.Errorf("配置 %s 缺少 capabilities.llm 段", path)
+
+	llmNode := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
+	setScalar(llmNode, "primary", cfg.Primary)
+	setScalar(llmNode, "backup", cfg.Backup)
+	seq := &yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq"}
+	for _, ch := range cfg.Channels {
+		item := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
+		setScalar(item, "id", ch.ID)
+		setScalar(item, "name", ch.Name)
+		setScalar(item, "provider", ch.Provider)
+		setScalar(item, "protocol", ch.Protocol)
+		setScalar(item, "base_url", ch.BaseURL)
+		setScalar(item, "model", ch.Model)
+		setScalar(item, "api_key", ch.APIKey)
+		if ch.APIKeyEnv != "" {
+			setScalar(item, "api_key_env", ch.APIKeyEnv)
+		}
+		seq.Content = append(seq.Content, item)
 	}
-	setScalar(llmNode, "provider", p.Provider)
-	setScalar(llmNode, "base_url", p.BaseURL)
-	setScalar(llmNode, "model", p.Model)
-	setScalar(llmNode, "api_key", p.APIKey)
+	llmNode.Content = append(llmNode.Content,
+		&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "channels"}, seq)
+	setNode(capsNode, "llm", llmNode)
+
 	out, err := yaml.Marshal(&doc)
 	if err != nil {
 		return fmt.Errorf("序列化配置: %w", err)
@@ -334,6 +585,20 @@ func setScalar(m *yaml.Node, key, val string) {
 	m.Content = append(m.Content,
 		&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: key},
 		&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: val},
+	)
+}
+
+// setNode 把 key 对应的值节点替换为 val（保留 key 节点上的注释）；key 不存在时追加。
+func setNode(m *yaml.Node, key string, val *yaml.Node) {
+	for i := 0; i+1 < len(m.Content); i += 2 {
+		if m.Content[i].Value == key {
+			m.Content[i+1] = val
+			return
+		}
+	}
+	m.Content = append(m.Content,
+		&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: key},
+		val,
 	)
 }
 

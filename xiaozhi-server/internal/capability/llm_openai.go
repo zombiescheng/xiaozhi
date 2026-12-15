@@ -22,6 +22,8 @@ type OpenAILLM struct {
 	baseURL string
 	model   string
 	apiKey  string
+	channel string // 渠道名称，写进调用日志便于区分主备
+	role    string // primary / backup / test
 	client  *http.Client
 }
 
@@ -34,6 +36,8 @@ func (l *OpenAILLM) Init(ctx context.Context, cfg Config) error {
 	l.baseURL = strings.TrimRight(GetStr(cfg, "base_url", "https://api.deepseek.com/v1"), "/")
 	l.model = GetStr(cfg, "model", "deepseek-chat")
 	l.apiKey = GetStr(cfg, "api_key", "")
+	l.channel = GetStr(cfg, "channel", "")
+	l.role = GetStr(cfg, "role", "")
 	if l.apiKey == "" {
 		return fmt.Errorf("LLM api_key 为空（请检查配置 api_key_env 指向的环境变量）")
 	}
@@ -97,6 +101,8 @@ func (l *OpenAILLM) Chat(ctx context.Context, req ChatRequest) (<-chan ChatChunk
 			Attempt:   attempt,
 			Model:     l.model,
 			BaseURL:   l.baseURL,
+			Channel:   l.channel,
+			Role:      l.role,
 			Status:    "ok",
 		}
 	}

@@ -13,6 +13,7 @@ import (
 	"github.com/local/xiaozhi-server/internal/config"
 	"github.com/local/xiaozhi-server/internal/history"
 	"github.com/local/xiaozhi-server/internal/music"
+	"github.com/local/xiaozhi-server/internal/musiccall"
 	"github.com/local/xiaozhi-server/internal/protocol"
 	"github.com/local/xiaozhi-server/internal/tool"
 	"github.com/local/xiaozhi-server/internal/weather"
@@ -28,6 +29,7 @@ type Server struct {
 	history        *history.Store       // M3: 对话记录
 	musicClient    *music.Client        // M3: 音源服务客户端
 	musicStore     *music.Store         // M3: 播放缓存
+	musicCalls     *musiccall.Store     // 音乐调用结构化日志（独立存储）
 	logBuf         *LogBuffer           // 运行日志环形缓冲（管理台实时查看）
 	weatherHolder  *tool.ProviderHolder // M4: 天气 provider（可热替换）
 	weatherLocator *weather.IPLocator   // M4: IP 定位器
@@ -53,6 +55,12 @@ func (s *Server) SetHistory(h *history.Store) *Server {
 func (s *Server) SetMusic(c *music.Client, st *music.Store) *Server {
 	s.musicClient = c
 	s.musicStore = st
+	return s
+}
+
+// SetMusicCalls 注入音乐调用日志存储。
+func (s *Server) SetMusicCalls(st *musiccall.Store) *Server {
+	s.musicCalls = st
 	return s
 }
 
@@ -93,6 +101,14 @@ func (s *Server) Register(mux *http.ServeMux) {
 	mux.HandleFunc("/api/admin/music/status", s.musicStatus)
 	mux.HandleFunc("/api/admin/music/search", s.musicSearch)
 	mux.HandleFunc("/api/admin/music/streams", s.musicStreams)
+	mux.HandleFunc("/api/admin/music/calls", s.musicCallsList)
+	mux.HandleFunc("/api/admin/music/calls/stats", s.musicCallsStats)
+	mux.HandleFunc("/api/admin/music/calls/devices", s.musicCallsDevices)
+	mux.HandleFunc("/api/admin/music/calls/clear", s.musicCallsClear)
+	mux.HandleFunc("/api/admin/music/preview", s.musicPreview)
+	mux.HandleFunc("/api/admin/music/sources", s.musicSourcesProxy)
+	mux.HandleFunc("/api/admin/music/sources/", s.musicSourcesProxy)
+	mux.HandleFunc("/api/admin/music/settings", s.musicSettingsProxy)
 	mux.HandleFunc("/api/admin/logs", s.logs)
 	mux.HandleFunc("/api/admin/logs/clear", s.logsClear)
 }
@@ -216,10 +232,9 @@ func (s *Server) configInfo(w http.ResponseWriter, r *http.Request) {
 				"url":         s.cfg.Capabilities.ASR.URL,
 			},
 			"llm": map[string]any{
-				"provider": s.cfg.Capabilities.LLM.Provider,
-				"base_url": s.cfg.Capabilities.LLM.BaseURL,
-				"model":    s.cfg.Capabilities.LLM.Model,
-				"api_key":  mask(s.cfg.Capabilities.LLM.APIKeyEnv),
+				"primary":  s.cfg.Capabilities.LLM.Primary,
+				"backup":   s.cfg.Capabilities.LLM.Backup,
+				"channels": len(s.cfg.Capabilities.LLM.Channels),
 			},
 			"tts": map[string]any{
 				"provider": s.cfg.Capabilities.TTS.Provider,

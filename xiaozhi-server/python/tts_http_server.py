@@ -512,7 +512,7 @@ class Handler(BaseHTTPRequestHandler):
                 if adapter is None:
                     self._json(400, {"ok": False, "error": f"未知引擎: {eid}"})
                     return
-                text = (data.get("text") or "你好，我是小智").strip()
+                text = (data.get("text") or "你好，我是小智。很高兴认识你，今天天气不错，我们一起来聊聊吧。").strip()
                 t0 = time.perf_counter()
                 try:
                     wav = adapter.synthesize_wav(text, VOICE)

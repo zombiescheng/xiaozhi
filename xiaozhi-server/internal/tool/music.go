@@ -40,21 +40,31 @@ func (t *musicTool) InputSchema() map[string]any {
 func (t *musicTool) Execute(ctx context.Context, args map[string]any, sess *session.Context) (Result, error) {
 	kw, _ := args["keyword"].(string)
 	if strings.TrimSpace(kw) == "" {
-		return Result{Content: "请告诉我你想听什么歌。", IsError: true}, nil
+		return Result{
+			Content: "请告诉我你想听什么歌。", IsError: true,
+			Data: map[string]any{"fail_reason": "empty_keyword", "keyword": kw},
+		}, nil
 	}
 
-	// 1. 搜索
-	songs, err := t.client.Search(ctx, kw)
+	// 1. 搜索（platform 留空 → 音源服务使用后台配置的默认平台）
+	songs, err := t.client.Search(ctx, kw, "")
 	if err != nil {
-		return Result{Content: "搜索音乐失败：" + err.Error(), IsError: true}, err
+		return Result{
+			Content: "搜索音乐失败：" + err.Error(), IsError: true,
+			Data: map[string]any{"fail_reason": "search_error", "keyword": kw, "error": err.Error()},
+		}, err
 	}
 	if len(songs) == 0 {
-		return Result{Content: fmt.Sprintf("没有找到《%s》相关的歌曲。", kw), IsError: true}, nil
+		return Result{
+			Content: fmt.Sprintf("没有找到《%s》相关的歌曲。", kw), IsError: true,
+			Data: map[string]any{"fail_reason": "no_result", "keyword": kw},
+		}, nil
 	}
 
 	// 2. 解析播放地址（第一首）；失败则尝试下一首（最多 3 首）
 	var playURL string
 	var chosen music.Song
+	var sourceFrom string
 	var lastErr error
 	tried := 0
 	for _, s := range songs {
@@ -62,9 +72,14 @@ func (t *musicTool) Execute(ctx context.Context, args map[string]any, sess *sess
 			break
 		}
 		tried++
-		u, _, e := t.client.ResolveURL(ctx, s.ID, "")
+		u, meta, e := t.client.ResolveURL(ctx, s.ID, "", music.ResolveOptions{
+			Platform: s.Platform, InfoKey: s.InfoKey,
+		})
 		if e == nil && u != "" {
 			playURL, chosen = u, s
+			if meta != nil {
+				sourceFrom = meta.Source // lx / custom / netease
+			}
 			break
 		}
 		lastErr = e
@@ -74,7 +89,11 @@ func (t *musicTool) Execute(ctx context.Context, args map[string]any, sess *sess
 		if lastErr != nil {
 			msg += lastErr.Error()
 		}
-		return Result{Content: msg, IsError: true}, lastErr
+		data := map[string]any{"fail_reason": "resolve_failed", "keyword": kw, "song": songs[0].Name, "singer": songs[0].Singer}
+		if lastErr != nil {
+			data["error"] = lastErr.Error()
+		}
+		return Result{Content: msg, IsError: true, Data: data}, lastErr
 	}
 
 	// 3. 缓存直链，生产后台代理地址
@@ -85,12 +104,14 @@ func (t *musicTool) Execute(ctx context.Context, args map[string]any, sess *sess
 	return Result{
 		Content: speech,
 		Data: map[string]any{
-			"play_url":  proxyURL,
-			"song":      chosen.Name,
-			"singer":    chosen.Singer,
-			"source":    chosen.Source,
-			"stream_id": id,
-			"keyword":   kw,
+			"play_url":    proxyURL,
+			"song":        chosen.Name,
+			"singer":      chosen.Singer,
+			"source":      chosen.Source,
+			"source_from": sourceFrom,
+			"stream_id":   id,
+			"keyword":     kw,
+			"fail_reason": "",
 		},
 	}, nil
 }

@@ -1,0 +1,419 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>音源与音乐 · 合并页原型</title>
+<style>
+  :root{
+    --bg:#f5f7fa; --card:#fff; --ink:#1f2430; --muted:#6b7280; --line:#e5e9f0;
+    --brand:#2563eb; --brand-soft:#eff4ff; --up:#0e9f6e; --down:#7c3aed;
+    --warn:#d97706; --err:#dc2626; --shadow:0 1px 3px rgba(16,24,40,.06),0 8px 24px rgba(16,24,40,.04);
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;font-size:14px;line-height:1.55}
+  .app{display:flex;min-height:100vh}
+  .side{width:232px;background:#111827;color:#cbd5e1;flex:0 0 auto;display:flex;flex-direction:column;position:sticky;top:0;height:100vh}
+  .brand{padding:20px 20px 16px;border-bottom:1px solid #1f2937}
+  .brand .logo{font-size:17px;font-weight:700;color:#fff;display:flex;align-items:center;gap:9px}
+  .brand .logo span{width:26px;height:26px;border-radius:7px;background:var(--brand);display:flex;align-items:center;justify-content:center;font-size:14px;color:#fff}
+  .brand .ver{font-size:11px;color:#64748b;margin-top:6px}
+  .nav{padding:12px 10px;flex:1;overflow-y:auto}
+  .nav a{display:flex;align-items:center;gap:11px;padding:10px 12px;border-radius:8px;color:#94a3b8;text-decoration:none;font-size:13.5px;margin-bottom:3px;cursor:pointer}
+  .nav a:hover{background:#1f2937;color:#e2e8f0}
+  .nav a.active{background:var(--brand);color:#fff;font-weight:600}
+  .nav a .ic{width:17px;text-align:center;font-size:14px}
+  .nav a .badge{margin-left:auto;font-size:10px;background:#334155;padding:1px 6px;border-radius:9px}
+  .nav a .merged{font-size:9px;margin-left:auto;background:rgba(255,255,255,.18);color:#c7d2fe;padding:1px 5px;border-radius:5px;white-space:nowrap}
+  .nav .sec{font-size:10.5px;color:#475569;padding:14px 12px 6px;letter-spacing:1px}
+  .side-foot{padding:14px 20px;border-top:1px solid #1f2937;font-size:11px;color:#64748b}
+  .main{flex:1;min-width:0}
+  .top{height:60px;background:#fff;border-bottom:1px solid var(--line);display:flex;align-items:center;justify-content:space-between;padding:0 28px}
+  .top h1{font-size:16px;margin:0;font-weight:650}
+  .conn{display:flex;align-items:center;gap:7px;font-size:12.5px;color:var(--muted)}
+  .dot{width:8px;height:8px;border-radius:50%;background:var(--up);box-shadow:0 0 0 3px rgba(14,159,110,.14)}
+  .content{padding:22px 28px 60px}
+
+  .proto-banner{background:linear-gradient(90deg,#eef4ff,#f5f3ff);border:1px solid #dbe4ff;border-radius:12px;padding:14px 18px;margin-bottom:20px;display:flex;gap:12px;align-items:flex-start}
+  .proto-banner .tag{flex:0 0 auto;font-size:10px;font-weight:700;color:#fff;background:var(--brand);padding:3px 8px;border-radius:6px;margin-top:1px}
+  .proto-banner .txt{font-size:12.5px;color:#334155}
+  .proto-banner .txt b{color:#1e293b}
+  .proto-banner .txt .q{display:inline-block;background:#fff;border:1px dashed #c7d2fe;border-radius:6px;padding:1px 6px;margin:2px 4px 0 0;color:#4338ca;font-size:11.5px}
+  .proto-banner .toggle{margin-left:auto;flex:0 0 auto;font-size:11.5px;color:var(--brand);cursor:pointer;background:#fff;border:1px solid #dbe4ff;border-radius:7px;padding:5px 10px}
+  .arch-note{display:none;background:#fff;border:1px solid var(--line);border-radius:10px;padding:14px 18px;margin:-8px 0 18px;font-size:12.5px;color:#475569}
+  .arch-note.show{display:block}
+  .arch-note ol{margin:6px 0 0;padding-left:20px}
+  .arch-note li{margin:3px 0}
+
+  .page-head{margin-bottom:16px}
+  .page-head p{margin:4px 0 0;font-size:12.5px;color:var(--muted)}
+
+  .overview{display:grid;grid-template-columns:repeat(5,1fr);gap:12px;margin-bottom:18px}
+  @media(max-width:1100px){.overview{grid-template-columns:repeat(3,1fr)}}
+  .ov{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px 16px;box-shadow:var(--shadow)}
+  .ov .lab{font-size:11.5px;color:var(--muted);display:flex;align-items:center;gap:6px}
+  .ov .val{font-size:23px;font-weight:700;margin-top:6px;letter-spacing:-.4px}
+  .ov .val small{font-size:12px;font-weight:500;color:var(--muted);margin-left:3px}
+  .ov .foot{font-size:10.5px;color:#9ca3af;margin-top:4px}
+  .ov.ok .val{color:var(--up)} .ov.bad .val{color:var(--err)} .ov.info .val{color:var(--brand)}
+
+  .tabs{display:flex;gap:4px;border-bottom:1px solid var(--line);margin-bottom:18px;flex-wrap:wrap}
+  .tab{padding:10px 16px;font-size:13.5px;color:var(--muted);cursor:pointer;border-bottom:2px solid transparent;font-weight:600;display:flex;align-items:center;gap:7px}
+  .tab:hover{color:var(--ink)}
+  .tab.active{color:var(--brand);border-bottom-color:var(--brand)}
+  .tab .new{font-size:9px;background:#fee2e2;color:#dc2626;padding:1px 5px;border-radius:5px;font-weight:700}
+  .pane{display:none} .pane.active{display:block}
+
+  .card{background:var(--card);border:1px solid var(--line);border-radius:12px;box-shadow:var(--shadow)}
+  .panel{padding:18px 20px;margin-bottom:16px}
+  .panel h2{font-size:14px;margin:0 0 14px;font-weight:650;display:flex;align-items:center;gap:8px}
+  .panel h2 .tag{font-size:10px;font-weight:600;color:var(--brand);background:var(--brand-soft);padding:2px 7px;border-radius:5px}
+  .head-row{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;margin-bottom:14px}
+
+  .mini-stats{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-bottom:14px}
+  @media(max-width:900px){.mini-stats{grid-template-columns:repeat(2,1fr)}}
+  .ms{background:#fafbfc;border:1px solid var(--line);border-radius:9px;padding:11px 13px}
+  .ms .k{font-size:11px;color:var(--muted)} .ms .v{font-size:20px;font-weight:700;margin-top:3px}
+  .ms.ok .v{color:var(--up)} .ms.bad .v{color:var(--err)} .ms.brand .v{color:var(--brand)}
+
+  .filters{display:flex;gap:9px;flex-wrap:wrap;align-items:center;margin-bottom:12px}
+  .input,select{border:1px solid var(--line);border-radius:8px;padding:8px 11px;font-size:12.5px;background:#fff;color:var(--ink);font-family:inherit}
+  .input:focus,select:focus{outline:2px solid var(--brand-soft);border-color:var(--brand)}
+  .filters .grow{flex:1;min-width:180px}
+  .btn{border:1px solid var(--line);background:#fff;color:var(--ink);border-radius:8px;padding:8px 13px;font-size:12.5px;font-weight:600;cursor:pointer}
+  .btn:hover{border-color:var(--brand);color:var(--brand)}
+  .btn.primary{background:var(--brand);color:#fff;border-color:var(--brand)}
+  .btn.danger{color:var(--err);border-color:#fecaca}
+
+  table{width:100%;border-collapse:collapse;font-size:12.5px}
+  th{text-align:left;color:var(--muted);font-weight:600;font-size:11px;padding:9px 10px;border-bottom:1px solid var(--line);white-space:nowrap}
+  td{padding:10px;border-bottom:1px solid #f1f3f7;vertical-align:middle}
+  tr:last-child td{border-bottom:0}
+  .row{cursor:default}
+  .user-say{color:#334155;max-width:190px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .song b{font-weight:650} .song .singer{color:var(--muted);font-size:11.5px}
+  .pill{font-size:10.5px;background:#f1f5f9;color:#475569;padding:2px 7px;border-radius:5px;white-space:nowrap}
+  .status{font-size:11px;font-weight:700;padding:2px 8px;border-radius:10px;white-space:nowrap;display:inline-flex;align-items:center;gap:4px}
+  .status.ok{color:var(--up);background:#e7f8f1} .status.fail{color:var(--err);background:#fde8e8}
+  .detail-btn{border:0;background:none;color:var(--brand);font-size:11.5px;cursor:pointer;font-weight:600}
+  .detail{display:none;background:#fafbfc} .detail.show{display:table-row}
+  .detail td{padding:12px 16px}
+  .detail .grid{display:grid;grid-template-columns:repeat(4,1fr);gap:10px 18px;font-size:11.5px}
+  @media(max-width:900px){.detail .grid{grid-template-columns:repeat(2,1fr)}}
+  .detail .grid .k{color:var(--muted)} .detail .grid .v{color:#334155;margin-top:2px;word-break:break-all}
+  .detail .reason{margin-top:10px;font-size:11.5px;color:var(--err);background:#fff5f5;border:1px solid #fee2e2;border-radius:7px;padding:8px 11px}
+  .empty{padding:30px;text-align:center;color:var(--muted);font-size:12.5px}
+  .hint{font-size:11.5px;color:var(--muted);margin-top:10px}
+  code{background:#f1f5f9;border-radius:4px;padding:1px 5px;font-size:11.5px;color:#334155}
+  .note{background:#f8fafc;border:1px solid var(--line);border-radius:9px;padding:12px 14px;font-size:12px;color:#475569;line-height:1.7}
+
+  .grid2{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+  @media(max-width:900px){.grid2{grid-template-columns:1fr}}
+  .song-row{display:flex;align-items:center;gap:9px;padding:8px 0;border-bottom:1px solid #f1f3f7;font-size:12.5px}
+  .song-row:last-child{border-bottom:0}
+  .song-row .nm{font-weight:600;flex:1}
+  .stream-row{padding:9px 0;border-bottom:1px solid #f1f3f7;font-size:12.5px}
+  .stream-row:last-child{border-bottom:0}
+
+  .src-head{display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:14px}
+  .src-actions{display:flex;gap:9px;margin-bottom:13px}
+  .btn-import{padding:10px 14px;border-radius:9px;font-size:12.5px;font-weight:650;cursor:pointer;border:1px solid transparent}
+  .btn-import.green{background:#e7f8f1;color:var(--up);border-color:#c6ecdc}
+  .btn-import.blue{background:var(--brand-soft);color:var(--brand);border-color:#d6e4ff}
+  .batch-bar{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;background:#faf5ff;border:1px solid #ede4ff;border-radius:9px;padding:9px 13px;margin-bottom:12px}
+  .batch-bar .cnt{font-size:12px;color:#7c3aed;font-weight:650}
+  .batch-actions{display:flex;gap:7px;flex-wrap:wrap}
+  .src-card{display:flex;align-items:flex-start;gap:11px;padding:13px;border:1px solid var(--line);border-radius:10px;background:#fff;margin-bottom:9px}
+  .src-card.off{opacity:.65;background:#fafbfc}
+  .src-main{flex:1}
+  .src-title{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:13px}
+  .src-status{font-size:10.5px;padding:1px 8px;border-radius:10px;font-weight:650}
+  .src-status.on{color:var(--up);background:#e7f8f1} .src-status.off{color:#9ca3af;background:#f1f3f7}
+  .src-meta{display:flex;gap:13px;flex-wrap:wrap;margin-top:6px;font-size:11px;color:var(--muted)}
+  .plat{font-size:10.5px;padding:2px 8px;border-radius:5px;font-weight:600;margin-right:5px}
+
+  .ask{background:#fffbeb;border:1px solid #fde68a;border-radius:10px;padding:14px 18px;font-size:12.5px;color:#78350f}
+  .ask b{color:#92400e}
+  .ask ul{margin:8px 0 0;padding-left:20px} .ask li{margin:5px 0}
+</style>
+</head>
+<body>
+<div class="app">
+  <aside class="side">
+    <div class="brand">
+      <div class="logo"><span>智</span>小智管理台</div>
+      <div class="ver">Vue3 · 自建后台 M1/M2</div>
+    </div>
+    <nav class="nav">
+      <a><span class="ic">◫</span>总览</a>
+      <a><span class="ic">▣</span>设备<span class="badge">0</span></a>
+      <a><span class="ic">◇</span>能力配置</a>
+      <a><span class="ic">⚒</span>工具<span class="badge">3</span></a>
+      <a><span class="ic">◷</span>对话记录</a>
+      <a><span class="ic">◫</span>性能分析</a>
+      <a><span class="ic">⌁</span>LLM 调用日志</a>
+      <a class="active"><span class="ic">♫</span>音源与音乐<span class="merged">已含源管理</span></a>
+      <a><span class="ic">☼</span>天气与报时</a>
+      <a><span class="ic">◖</span>语音合成</a>
+      <div class="sec">诊断</div>
+      <a><span class="ic">⚙</span>系统配置</a>
+      <a><span class="ic">◎</span>链路诊断</a>
+      <a><span class="ic">▤</span>运行日志</a>
+    </nav>
+    <div class="side-foot">数据实时读取自服务进程<br />自动刷新 · 2s</div>
+  </aside>
+
+  <div class="main">
+    <header class="top">
+      <h1>音源与音乐</h1>
+      <div class="conn"><span class="dot"></span>服务在线 · 实时</div>
+    </header>
+
+    <div class="content">
+      <div class="proto-banner">
+        <span class="tag">原型</span>
+        <div class="txt">
+          <b>信息架构已重新整理</b>：不再是两个割裂的页面，而是一个「音乐控制台」——以点歌链路为主线，按
+          <b>观察 → 验证 → 配置 → 参考</b> 的顺序组织。原「自定义源管理」并入第 ③ 个标签，左侧导航同步收起。<br />
+          <span class="q">标签顺序合理吗？</span><span class="q">日志字段够不够？</span><span class="q">要不要加试听？</span>
+        </div>
+        <span class="toggle" onclick="toggleArch()">设计说明 ▾</span>
+      </div>
+      <div class="arch-note" id="archNote">
+        <b>为什么这样组织</b>
+        <ol>
+          <li><b>顶部概览</b>：一眼看健康度（服务/工具/今日点歌/成功率/音源数），把原来两个页面共 8 张卡精简为 5 张。</li>
+          <li><b>① 调用日志（默认打开）</b>：你新增的核心需求。回答"最近谁点了什么歌、成功没成功"。</li>
+          <li><b>② 音源测试</b>：主动验证链路 + 看正在播放的会话（原 MusicView 的两块内容）。</li>
+          <li><b>③ 音源配置</b>：原自定义源管理整块搬入，含上传/URL 导入/批量操作/热更新。</li>
+          <li><b>④ 链路说明</b>：参考资料降级到最后，不干扰日常操作。</li>
+        </ol>
+      </div>
+
+      <div class="page-head">
+        <p>从配置到调用，一个页面掌握音乐能力全链路</p>
+      </div>
+
+      <!-- 顶部概览 -->
+      <div class="overview">
+        <div class="ov ok"><div class="lab">♫ 音源服务</div><div class="val">在线</div><div class="foot">6 个平台可用</div></div>
+        <div class="ov ok"><div class="lab">⚒ 音乐工具</div><div class="val">已启用</div><div class="foot">music_play</div></div>
+        <div class="ov info"><div class="lab">🎵 今日点歌</div><div class="val">12<small>次</small></div><div class="foot">成功 9 · 失败 3</div></div>
+        <div class="ov bad"><div class="lab">✓ 成功率</div><div class="val" style="color:var(--warn)">75%</div><div class="foot">较昨日 +6%</div></div>
+        <div class="ov info"><div class="lab">▦ 音源配置</div><div class="val">2<small>/3</small></div><div class="foot">已启用 / 总数</div></div>
+      </div>
+
+      <!-- Tabs -->
+      <div class="tabs">
+        <div class="tab active" data-p="p1" onclick="switchTab('p1',this)">① 调用日志 <span class="new">新增</span></div>
+        <div class="tab" data-p="p2" onclick="switchTab('p2',this)">② 音源测试</div>
+        <div class="tab" data-p="p3" onclick="switchTab('p3',this)">③ 音源配置</div>
+        <div class="tab" data-p="p4" onclick="switchTab('p4',this)">④ 链路说明</div>
+      </div>
+
+      <!-- ① 调用日志 -->
+      <div class="pane active" id="p1">
+        <div class="card panel">
+          <div class="head-row">
+            <div>
+              <h2>音乐工具调用日志 <span class="tag">服务端链路判定</span></h2>
+              <div style="font-size:11.5px;color:var(--muted)">记录每次 <code>music_play</code> 调用：谁点了什么、播了哪首、成功还是失败</div>
+            </div>
+            <button class="btn danger" onclick="alert('原型：清空后需二次确认')">清空日志</button>
+          </div>
+
+          <div class="mini-stats">
+            <div class="ms brand"><div class="k">今日调用</div><div class="v">12</div></div>
+            <div class="ms ok"><div class="k">成功</div><div class="v">9</div></div>
+            <div class="ms bad"><div class="k">失败</div><div class="v">3</div></div>
+            <div class="ms"><div class="k">热门歌曲</div><div class="v" style="font-size:15px;margin-top:8px">稻香 · 晴天 · 孤勇者</div></div>
+          </div>
+
+          <div class="filters">
+            <select id="fStatus" onchange="filterLog()">
+              <option value="">全部状态</option><option value="ok">成功</option><option value="fail">失败</option>
+            </select>
+            <select id="fDevice" onchange="filterLog()">
+              <option value="">全部设备</option><option value="客厅小智">客厅小智</option><option value="卧室小智">卧室小智</option><option value="书房小智">书房小智</option>
+            </select>
+            <input id="fKey" class="input grow" placeholder="搜索用户原话 / 歌曲 / 歌手" oninput="filterLog()" />
+            <button class="btn" onclick="filterLog()">刷新</button>
+          </div>
+
+          <table>
+            <thead><tr><th>时间</th><th>设备</th><th>用户原话</th><th>播放歌曲</th><th>音源</th><th>结果</th><th>耗时</th><th></th></tr></thead>
+            <tbody id="logBody">
+              <tr class="row" data-status="ok" data-device="客厅小智" data-key="播放稻香 稻香 周杰伦">
+                <td>12-15 17:32:18</td><td>客厅小智</td><td class="user-say">播放稻香</td>
+                <td class="song"><b>稻香</b> <span class="singer">周杰伦</span></td><td><span class="pill">网易</span></td>
+                <td><span class="status ok">● 成功</span></td><td>1.2s</td><td><button class="detail-btn" onclick="toggleDetail(this)">详情</button></td>
+              </tr>
+              <tr class="detail"><td colspan="8"><div class="grid">
+                <div><div class="k">用户原话</div><div class="v">播放稻香</div></div>
+                <div><div class="k">识别关键词</div><div class="v">稻香</div></div>
+                <div><div class="k">命中歌曲</div><div class="v">稻香 / 周杰伦</div></div>
+                <div><div class="k">音源</div><div class="v">网易（网易官方兜底）</div></div>
+                <div><div class="k">play_url</div><div class="v">/api/stream/a1b2c3d4</div></div>
+                <div><div class="k">耗时</div><div class="v">1.2s（搜索 0.4s · 解析 0.8s）</div></div>
+              </div></td></tr>
+
+              <tr class="row" data-status="ok" data-device="卧室小智" data-key="来首孤勇者 孤勇者 陈奕迅">
+                <td>12-15 17:30:05</td><td>卧室小智</td><td class="user-say">来首孤勇者</td>
+                <td class="song"><b>孤勇者</b> <span class="singer">陈奕迅</span></td><td><span class="pill">QQ</span></td>
+                <td><span class="status ok">● 成功</span></td><td>980ms</td><td><button class="detail-btn" onclick="toggleDetail(this)">详情</button></td>
+              </tr>
+              <tr class="detail"><td colspan="8"><div class="grid">
+                <div><div class="k">用户原话</div><div class="v">来首孤勇者</div></div>
+                <div><div class="k">识别关键词</div><div class="v">孤勇者</div></div>
+                <div><div class="k">命中歌曲</div><div class="v">孤勇者 / 陈奕迅</div></div>
+                <div><div class="k">音源</div><div class="v">QQ（自定义源「聆澜」）</div></div>
+                <div><div class="k">play_url</div><div class="v">/api/stream/e5f6g7h8</div></div>
+                <div><div class="k">耗时</div><div class="v">980ms</div></div>
+              </div></td></tr>
+
+              <tr class="row" data-status="fail" data-device="客厅小智" data-key="播放一下晴天 晴天 周杰伦">
+                <td>12-15 17:28:41</td><td>客厅小智</td><td class="user-say">播放一下晴天</td>
+                <td class="song"><b>—</b> <span class="singer">未播放</span></td><td><span class="pill">—</span></td>
+                <td><span class="status fail">● 失败</span></td><td>2.1s</td><td><button class="detail-btn" onclick="toggleDetail(this)">详情</button></td>
+              </tr>
+              <tr class="detail"><td colspan="8"><div class="grid">
+                <div><div class="k">用户原话</div><div class="v">播放一下晴天</div></div>
+                <div><div class="k">识别关键词</div><div class="v">晴天</div></div>
+                <div><div class="k">命中歌曲</div><div class="v">晴天 / 周杰伦</div></div>
+                <div><div class="k">音源</div><div class="v">酷狗 → 网易（均已尝试）</div></div>
+                <div><div class="k">play_url</div><div class="v">—（未生成）</div></div>
+                <div><div class="k">耗时</div><div class="v">2.1s</div></div>
+              </div><div class="reason">✕ 播放地址解析失败：酷狗源返回 403，网易官方接口未覆盖该版权曲，全部音源降级后仍失败</div></td></tr>
+
+              <tr class="row" data-status="fail" data-device="客厅小智" data-key="随机放首歌">
+                <td>12-15 17:25:12</td><td>客厅小智</td><td class="user-say">随机放首歌</td>
+                <td class="song"><b>—</b> <span class="singer">未播放</span></td><td><span class="pill">—</span></td>
+                <td><span class="status fail">● 失败</span></td><td>600ms</td><td><button class="detail-btn" onclick="toggleDetail(this)">详情</button></td>
+              </tr>
+              <tr class="detail"><td colspan="8"><div class="grid">
+                <div><div class="k">用户原话</div><div class="v">随机放首歌</div></div>
+                <div><div class="k">识别关键词</div><div class="v">随机</div></div>
+                <div><div class="k">命中歌曲</div><div class="v">—</div></div>
+                <div><div class="k">音源</div><div class="v">—</div></div>
+                <div><div class="k">play_url</div><div class="v">—（未生成）</div></div>
+                <div><div class="k">耗时</div><div class="v">600ms</div></div>
+              </div><div class="reason">✕ 搜索无结果：没有找到《随机》相关的歌曲</div></td></tr>
+
+              <tr class="row" data-status="ok" data-device="书房小智" data-key="我想听海阔天空 海阔天空 Beyond">
+                <td>12-15 17:20:33</td><td>书房小智</td><td class="user-say">我想听海阔天空</td>
+                <td class="song"><b>海阔天空</b> <span class="singer">Beyond</span></td><td><span class="pill">网易</span></td>
+                <td><span class="status ok">● 成功</span></td><td>1.5s</td><td><button class="detail-btn" onclick="toggleDetail(this)">详情</button></td>
+              </tr>
+              <tr class="detail"><td colspan="8"><div class="grid">
+                <div><div class="k">用户原话</div><div class="v">我想听海阔天空</div></div>
+                <div><div class="k">识别关键词</div><div class="v">海阔天空</div></div>
+                <div><div class="k">命中歌曲</div><div class="v">海阔天空 / Beyond</div></div>
+                <div><div class="k">音源</div><div class="v">网易（网易官方兜底）</div></div>
+                <div><div class="k">play_url</div><div class="v">/api/stream/i9j0k1l2</div></div>
+                <div><div class="k">耗时</div><div class="v">1.5s</div></div>
+              </div></td></tr>
+            </tbody>
+          </table>
+          <div class="hint" id="noResult" style="display:none">没有符合条件的日志</div>
+          <div class="hint">共 12 条 · 每页 20 条 · 日志持久化到文件，重启不丢失（原型展示 5 条示例）</div>
+        </div>
+      </div>
+
+      <!-- ② 音源测试 -->
+      <div class="pane" id="p2">
+        <div class="grid2">
+          <div class="card panel">
+            <h2>音源搜索测试 <span class="tag">实时</span></h2>
+            <div class="filters"><input class="input grow" value="稻香" placeholder="输入歌名或歌手" /><button class="btn primary">搜索</button></div>
+            <div class="song-row"><span class="nm">稻香</span><span style="color:var(--muted)">周杰伦</span><span class="pill">网易</span></div>
+            <div class="song-row"><span class="nm">稻香（Live）</span><span style="color:var(--muted)">周杰伦</span><span class="pill">QQ</span></div>
+            <div class="hint">命中 2 首 · 用于验证音源链路是否正常</div>
+          </div>
+          <div class="card panel">
+            <h2>当前播放会话</h2>
+            <div class="stream-row"><b>稻香</b> <span style="color:var(--muted)">- 周杰伦</span><div style="color:var(--muted);font-size:11.5px">网易 · 128k · 命中 5 次 <code>/api/stream/a1b2c3d4</code></div></div>
+            <div class="stream-row"><b>孤勇者</b> <span style="color:var(--muted)">- 陈奕迅</span><div style="color:var(--muted);font-size:11.5px">QQ · 320k · 命中 2 次 <code>/api/stream/e5f6g7h8</code></div></div>
+            <div class="hint">设备点歌后，缓存有效期内的可播地址会显示在这里</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- ③ 音源配置 -->
+      <div class="pane" id="p3">
+        <div class="card panel">
+          <div class="src-head">
+            <div><h2 style="margin:0">自定义源管理 <span class="tag">热更新 · 无需重启</span></h2><div style="font-size:11.5px;color:var(--muted);margin-top:4px">管理和配置第三方音乐源脚本（LX Music 格式）</div></div>
+            <span class="pill">公开</span>
+          </div>
+          <div class="src-actions"><button class="btn-import green">⬆ 上传脚本文件</button><button class="btn-import blue">🔗 从 URL 导入</button></div>
+          <div class="batch-bar"><span class="cnt">☐ 已选 0 项</span><div class="batch-actions"><button class="btn">✓ 批量启用</button><button class="btn">⊘ 批量禁用</button><button class="btn danger">🗑 批量删除</button></div></div>
+          <div class="src-card"><input type="checkbox" /><div class="src-main"><div class="src-title"><b>▣ 聆澜音源</b><span class="pill">公开</span><span class="src-status on">正常</span></div><div class="src-meta"><span>◷ 未知作者</span><span>▤ 20.5 KB</span><span>v1.0</span><span>URL 导入</span></div><div style="margin-top:7px"><span class="plat" style="background:#e8f7ee;color:#2f855a">QQ</span><span class="plat" style="background:#e8f0fd;color:#2b6cb0">酷狗</span><span class="plat" style="background:#fef0e0;color:#c05621">酷我</span><span class="plat" style="background:#f3e8fd;color:#6b46c1">咪咕</span></div></div></div>
+          <div class="src-card"><input type="checkbox" /><div class="src-main"><div class="src-title"><b>▣ 网易增强源</b><span class="pill">公开</span><span class="src-status on">正常</span></div><div class="src-meta"><span>◷ 未知作者</span><span>▤ 12.1 KB</span><span>本地上传</span></div><div style="margin-top:7px"><span class="plat" style="background:#fde8e8;color:#c0392b">网易</span></div></div></div>
+          <div class="src-card off"><input type="checkbox" /><div class="src-main"><div class="src-title"><b>▣ 测试源（已停用）</b><span class="src-status off">已禁用</span></div><div class="src-meta"><span>▤ 8.3 KB</span><span>本地上传</span></div></div></div>
+          <div class="note" style="margin-top:12px"><b>解析顺序</b>：外部源(env) → 自定义源 → 网易官方兜底，任一成功即返回直链。Key 等敏感信息随脚本保存在服务端，不下发浏览器。</div>
+        </div>
+      </div>
+
+      <!-- ④ 链路说明 -->
+      <div class="pane" id="p4">
+        <div class="card panel">
+          <h2>链路与固件说明</h2>
+          <div class="note">
+            <b>当前链路</b>：你说「播放稻香」→ LLM 调用 <code>music_play</code> 工具 → 音源服务搜索并解析直链 → 后台缓存直链、下发 <code>/api/stream/{id}</code> 给设备 → 设备从后台拉流播放。<br /><br />
+            <b>设备侧要求</b>：ESP32 需烧录支持 <code>play_url</code> 的音乐固件（xiaozhi-esp32-music-player），建议 PSRAM ≥ 8MB。M1/M2 用官方固件即可，M3 播放才需要重烧。<br /><br />
+            <b>启动音源服务</b>：<code>cd music-source && node server.mjs</code>（或双击「启动音源服务.bat」），端口 8010。
+          </div>
+        </div>
+      </div>
+
+      <!-- 待确认 -->
+      <div class="ask">
+        <b>🙋 需要你拍板的点（原型看完后告诉我）</b>
+        <ul>
+          <li>标签顺序「日志 → 测试 → 配置 → 说明」是否合理？要不要把日志做成默认首页？</li>
+          <li>日志字段是否够用：时间 / 设备 / 用户原话 / 歌曲 / 歌手 / 音源 / 结果 / 耗时。还要加什么（如会话ID、扬声器）？</li>
+          <li>「音源」列要不要显示具体是哪个自定义源命中的（如"聆澜"），还是只显示平台（网易/QQ）？</li>
+          <li>失败原因要不要细分类型（无结果 / 解析失败 / 工具异常），方便统计失败原因占比？</li>
+          <li>要不要在日志里加「试听」按钮，直接播放那首歌的 play_url？</li>
+          <li>日志保留策略：跟随现有对话历史（持久化、内存 1000 条），还是单独存、可独立清空？</li>
+        </ul>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+  function switchTab(id, el){
+    document.querySelectorAll('.pane').forEach(p=>p.classList.remove('active'));
+    document.querySelectorAll('.tab').forEach(t=>t.classList.remove('active'));
+    document.getElementById(id).classList.add('active');
+    el.classList.add('active');
+  }
+  function toggleDetail(btn){
+    const tr = btn.closest('tr'); const d = tr.nextElementSibling;
+    if(d && d.classList.contains('detail')){
+      d.classList.toggle('show');
+      btn.textContent = d.classList.contains('show') ? '收起' : '详情';
+    }
+  }
+  function filterLog(){
+    const st = document.getElementById('fStatus').value;
+    const dv = document.getElementById('fDevice').value;
+    const kw = document.getElementById('fKey').value.trim().toLowerCase();
+    let n = 0;
+    document.querySelectorAll('#logBody tr.row').forEach(row=>{
+      const okS = !st || row.dataset.status===st;
+      const okD = !dv || row.dataset.device===dv;
+      const okK = !kw || row.dataset.key.toLowerCase().includes(kw);
+      const show = okS && okD && okK;
+      row.style.display = show ? '' : 'none';
+      const d = row.nextElementSibling;
+      if(d && d.classList.contains('detail')){ if(!show) d.classList.remove('show'); d.style.display = show ? '' : 'none'; }
+      if(show) n++;
+    });
+    document.getElementById('noResult').style.display = n ? 'none' : 'block';
+  }
+  function toggleArch(){ document.getElementById('archNote').classList.toggle('show'); }
+</script>
+</body>
+</html>

@@ -7,7 +7,7 @@ const active = ref('')
 const configured = ref('')
 const voice = ref('')
 const selected = ref('')
-const previewText = ref('你好，我是小智')
+const previewText = ref('你好，我是小智。很高兴认识你，今天天气不错，我们一起来聊聊吧。')
 const busy = ref(false)
 const result = ref(null)
 const audioSrc = ref('')
@@ -138,8 +138,8 @@ onMounted(load)
       <div class="section-label">试听当前选中引擎</div>
       <div class="form-row">
         <label class="field wide">
-          <span>试听文本</span>
-          <input v-model="previewText" type="text" placeholder="你好，我是小智" />
+          <span>试听文本（建议一整句，能听清音色与断句）</span>
+          <textarea v-model="previewText" rows="3" placeholder="你好，我是小智。很高兴认识你，今天天气不错，我们一起来聊聊吧。"></textarea>
         </label>
       </div>
       <div class="actions">
@@ -154,7 +154,7 @@ onMounted(load)
       </div>
 
       <div class="note">
-        <b>说明：</b>切换在后台立即生效，下一句对话就用新引擎。本地模型为<b>懒加载 + 切换时预热</b>：首次启用会花十几秒加载，加载后常驻内存。
+        <b>说明：</b>切换在后台立即生效，下一句对话就用新引擎。本地引擎 Pocket 与 Matcha <b>同时可用</b>，可随时互切；均为<b>懒加载 + 切换时预热</b>，首次启用会花几秒加载，之后常驻内存。
         新增模型只需把模型目录放进 <code>models/</code>（含声学模型 + 声码器 + tokens.txt），刷新页面即可在列表中看到。
       </div>
     </div>
@@ -192,12 +192,12 @@ onMounted(load)
 .form-row { display: flex; gap: 13px; }
 .field { display: flex; flex-direction: column; gap: 5px; font-size: 12.5px; color: var(--muted); flex: 1; }
 .field.wide { flex: 2; }
-.field input {
+.field input, .field textarea {
   border: 1px solid var(--line); border-radius: 8px; padding: 9px 11px;
-  font-size: 13px; color: var(--ink); font-family: "SF Mono", Consolas, monospace;
-  outline: none; transition: .15s; background: #fff;
+  font-size: 13px; color: var(--ink); font-family: inherit;
+  outline: none; transition: .15s; background: #fff; resize: vertical;
 }
-.field input:focus { border-color: var(--brand); box-shadow: 0 0 0 3px rgba(37,99,235,.1); }
+.field input:focus, .field textarea:focus { border-color: var(--brand); box-shadow: 0 0 0 3px rgba(37,99,235,.1); }
 .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 15px; }
 .btn { border: 0; background: var(--brand); color: #fff; padding: 9px 16px; border-radius: 8px; font-size: 13px; font-weight: 600; cursor: pointer; }
 .btn.primary { background: #0f9d6e; }

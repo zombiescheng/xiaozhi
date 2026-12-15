@@ -72,7 +72,7 @@ const filtered = computed(() => {
   const k = keyword.value.trim().toLowerCase()
   if (!k) return rows.value
   return rows.value.filter((e) =>
-    [e.session_id, e.model, e.response, e.error, e.base_url, e.status]
+    [e.session_id, e.model, e.response, e.error, e.base_url, e.status, e.channel, e.role]
       .join(' ')
       .toLowerCase()
       .includes(k)
@@ -118,6 +118,9 @@ function statusClass(s) {
 
 function sourceLabel(s) {
   return s === 'pipeline' ? '设备对话' : s === 'admin-test' ? '后台测试' : s || '未知'
+}
+function roleLabel(r) {
+  return r === 'primary' ? '主用' : r === 'backup' ? '备用接管' : r === 'test' ? '测试' : r || ''
 }
 
 function roundLabel(n) {
@@ -216,6 +219,9 @@ onUnmounted(() => {
             <td>
               <span class="pill soft">{{ sourceLabel(e.source) }}</span>
               <div class="sub">{{ roundLabel(e.round) }}<span v-if="e.attempt > 1"> · 重试×{{ e.attempt - 1 }}</span></div>
+              <div v-if="e.channel" class="sub">
+                {{ e.channel }}<span v-if="e.role === 'backup'" class="fallback-tag"> · 备用接管</span>
+              </div>
             </td>
             <td class="mono sub">{{ short(e.session_id || '—', 12) }}</td>
             <td><span class="pill" :class="statusClass(e.status)">{{ e.status }}</span></td>
@@ -247,6 +253,7 @@ onUnmounted(() => {
         <div class="facts">
           <div><span>模型</span><b>{{ detail.model }}</b></div>
           <div><span>接口</span><b class="mono">{{ detail.base_url }}</b></div>
+          <div v-if="detail.channel"><span>渠道</span><b>{{ detail.channel }}<template v-if="detail.role"> · {{ roleLabel(detail.role) }}</template></b></div>
           <div><span>响应头</span><b :class="durClass(detail.headers_ms)">{{ fmtMS(detail.headers_ms) }}</b></div>
           <div><span>首字</span><b :class="durClass(detail.first_chunk_ms)">{{ fmtMS(detail.first_chunk_ms) }}</b></div>
           <div><span>总耗时</span><b :class="durClass(detail.total_ms)">{{ fmtMS(detail.total_ms) }}</b></div>
@@ -301,6 +308,7 @@ tbody tr.picked { background: #e0ecff; }
 .bad { color: var(--err); font-weight: 700; }
 .summary { max-width: 280px; word-break: break-all; }
 .toolhit { color: var(--brand); font-weight: 600; }
+.fallback-tag { color: #b45309; font-weight: 600; }
 .pill.soft { background: #eef2f7; color: #475569; }
 .pill.err { background: #fee2e2; color: var(--err); }
 .pill.off { background: #e5e7eb; color: #4b5563; }

@@ -169,26 +169,40 @@ def resample(samples: np.ndarray, src_sr: int, dst_sr: int) -> np.ndarray:
 
 
 def normalize_gain(pcm: np.ndarray) -> np.ndarray:
-    """峰值归一化到 TARGET_PEAK，提升设备端音量（Matcha 原始输出偏小）。
-    用 95 分位而非绝对峰值，避免个别尖峰把整体压得过小。"""
+    """峰值归一化 + 连续软限幅，提升音量且不引入削波爆音。
+
+    两处修复（旧版造成破音，实测 maxjump 达 1.08、上百次削波）：
+    1) 增益按**绝对峰值**算，不再用 99.5 分位——后者低估真实峰值约一半，
+       导致增益翻倍、波形被推过 1.0；
+    2) 软限幅阈值 KNEE 提到 0.92 且全域连续：正常语音全在线性区不失真，
+       仅偶发尖峰被平滑压向 ±1，在 KNEE 处值与导数连续，无跳变爆音。
+    """
     if not NORMALIZE or pcm is None or len(pcm) == 0:
         return pcm
-    peak = float(np.percentile(np.abs(pcm), 99.5))
+    # 用绝对峰值而非分位数：分位数(如99.5%=0.26)会低估真实峰值(0.48)，
+    # 使增益被放大 3.4x，把波形推到 1.6 再靠 tanh 压平 → 削波破音。
+    # 绝对峰值可精确归一到 TARGET_PEAK，波形形状完整保留。
+    peak = float(np.abs(pcm).max())
     if peak < 1e-6:
         return pcm
     g = min(TARGET_PEAK / peak * GAIN, 8.0)
     out = pcm * g
-    # 超过 ±1 的部分用 tanh 软压，避免硬截断的爆音
-    over = np.abs(out) > 1.0
+    knee = 0.92  # 仅在接近满幅的偶发尖峰处软压，正常语音全在线性区
+    ax = np.abs(out)
+    over = ax > knee
     if over.any():
-        out[over] = np.sign(out[over]) * np.tanh(np.abs(out[over]))
-    return np.clip(out, -1.0, 1.0).astype(np.float32)
+        # 在 ax==knee 处 tanh(0)=0 且导数=1，与线性区无缝衔接
+        soft = knee + (1.0 - knee) * np.tanh((ax - knee) / (1.0 - knee))
+        out = np.where(over, np.sign(out) * soft, out)
+    return out.astype(np.float32)
 
 
-def _pcm_to_opus_frames(pcm: np.ndarray, sample_rate: int) -> list[bytes]:
+def _pcm_to_opus_frames(pcm: np.ndarray, sample_rate: int, trim: bool = True) -> list[bytes]:
     """float32 PCM → 60ms Opus 帧数组（走 ffmpeg，因 PyAV 编码器强制 20ms）。
 
     pcm: 已重采样到 16kHz 的 float32 单声道，范围 [-1, 1]。
+    trim: 是否裁剪首尾静音。流式逐 chunk 编码时必须 False，否则 chunk 边界
+          会被当作静音裁掉，导致相邻块之间出现缺口/爆音。
     """
     import av
     import imageio_ffmpeg
@@ -197,7 +211,7 @@ def _pcm_to_opus_frames(pcm: np.ndarray, sample_rate: int) -> list[bytes]:
         return []
     # 去掉首尾静音，避免固定 shape 模型尾部残响
     n = len(pcm)
-    if n > TARGET_SR // 5:  # >200ms 才裁，短句不动
+    if trim and n > TARGET_SR // 5:  # >200ms 才裁，短句不动
         abs_pcm = np.abs(pcm)
         win = TARGET_SR // 50  # 20ms
         energy = np.convolve(abs_pcm, np.ones(win) / win, mode="same")

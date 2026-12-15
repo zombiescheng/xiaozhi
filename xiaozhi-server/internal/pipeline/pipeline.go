@@ -15,6 +15,7 @@ import (
 	"github.com/local/xiaozhi-server/internal/audio"
 	"github.com/local/xiaozhi-server/internal/capability"
 	"github.com/local/xiaozhi-server/internal/history"
+	"github.com/local/xiaozhi-server/internal/musiccall"
 	"github.com/local/xiaozhi-server/internal/session"
 	"github.com/local/xiaozhi-server/internal/tool"
 )
@@ -35,6 +36,7 @@ type Pipeline struct {
 	history     *history.Store            // M3: 对话记录；nil 表示不记录
 	vadClient   *capability.VADHTTPClient // Silero VAD 端点检测（auto 模式服务端判停）
 	musicAudio  capability.MusicAudio     // 音乐直链 → Opus 帧（走 TTS 音频通道，无需专用固件）
+	musicCalls  *musiccall.Store          // 音乐调用结构化日志（独立存储）；nil 表示不记录
 
 	// 每会话的音频缓冲与打断信号。
 	// 用指针以便 WithSender 克隆管线视图时共享同一把锁（避免 copy lock 竞态）。
@@ -102,6 +104,12 @@ func (p *Pipeline) SetMusicAudio(m capability.MusicAudio) *Pipeline {
 // SetHistory 注入对话记录存储（M3）。返回自身以便链式调用。
 func (p *Pipeline) SetHistory(h *history.Store) *Pipeline {
 	p.history = h
+	return p
+}
+
+// SetMusicCalls 注入音乐调用日志存储（独立文件）。返回自身以便链式调用。
+func (p *Pipeline) SetMusicCalls(h *musiccall.Store) *Pipeline {
+	p.musicCalls = h
 	return p
 }
 
@@ -597,7 +605,7 @@ func (p *Pipeline) Run(parent context.Context, sess *session.Context, audioIn []
 	go func() {
 		defer sendWG.Done()
 		sendStart := time.Now()
-		defer tm.setSend(time.Since(sendStart))
+		defer func() { tm.setSend(time.Since(sendStart)) }()
 		for opus := range audioCh {
 			if ctx.Err() != nil {
 				continue // 已打断：排空队列即可，避免阻塞 synth worker
@@ -643,7 +651,7 @@ func (p *Pipeline) Run(parent context.Context, sess *session.Context, audioIn []
 	//   工具执行完按 assistant(tool_calls) → tool(tool_call_id) 结构回灌；
 	//   第二轮不带工具，让模型用一句口语播报结果（避免反复调用形成循环）。
 	var toolContent string
-	var toolContents []string             // 每个工具的返回文本，给第二轮做完整回灌
+	var toolContents []string                // 每个工具的返回文本，给第二轮做完整回灌
 	var broadcastCalls []capability.ToolCall // 首轮模型发起的工具调用，第二轮复用其 id/name
 	var toolCalled bool
 	var toolBroadcastOK bool // 第二轮「工具结果播报」是否真的输出了文本
@@ -761,7 +769,8 @@ func (p *Pipeline) Run(parent context.Context, sess *session.Context, audioIn []
 			var content string
 			toolStart := time.Now()
 			res, callErr := p.tools.Call(ctx, call.Name, call.Arguments, sess)
-			tm.addTool(call.Name, time.Since(toolStart))
+			toolDur := time.Since(toolStart)
+			tm.addTool(call.Name, toolDur)
 			if callErr != nil {
 				log.Printf("[pipeline] 工具 %s 调用失败: %v", call.Name, callErr)
 				callRec.Error = callErr.Error()
@@ -794,6 +803,11 @@ func (p *Pipeline) Run(parent context.Context, sess *session.Context, audioIn []
 				content = "已完成"
 			}
 			toolCalls = append(toolCalls, callRec) // M3: 记录工具调用
+
+			// 音乐调用结构化日志（独立存储）：只记 music_play，按服务端链路判定成功失败。
+			if call.Name == "music_play" && p.musicCalls != nil {
+				p.recordMusicCall(sess, userText, call.Arguments, res, callErr, toolDur, content)
+			}
 			toolContent = content
 			toolContents = append(toolContents, content)
 			messages = append(messages, capability.Message{
@@ -996,6 +1010,80 @@ func buildMessages(sess *session.Context, current, speakerID string) []capabilit
 		msgs = append(msgs, capability.Message{Role: "user", Content: current})
 	}
 	return msgs
+}
+
+// recordMusicCall 把一次 music_play 调用写入独立的结构化日志。
+// 成功失败按服务端链路判定：callErr 为空、res.IsError 为假、且 fail_reason 为空 = 成功。
+func (p *Pipeline) recordMusicCall(sess *session.Context, userText string, args map[string]any, res tool.Result, callErr error, dur time.Duration, content string) {
+	kw, _ := args["keyword"].(string)
+	kw = strings.TrimSpace(kw)
+	rec := musiccall.Record{
+		Time:       time.Now(),
+		UserText:   userText,
+		Keyword:    kw,
+		DurationMS: dur.Milliseconds(),
+	}
+	if sess != nil {
+		rec.DeviceID = sess.DeviceID
+		rec.SessionID = sess.SessionID
+		rec.SpeakerID = sess.SpeakerID
+	}
+
+	// 从 res.Data 提取结构化字段（成功与部分失败分支都会带）
+	if v, ok := res.Data["song"].(string); ok {
+		rec.Song = v
+	}
+	if v, ok := res.Data["singer"].(string); ok {
+		rec.Singer = v
+	}
+	if v, ok := res.Data["source"].(string); ok {
+		rec.Platform = v
+	}
+	if v, ok := res.Data["source_from"].(string); ok {
+		rec.SourceFrom = v
+	}
+	if v, ok := res.Data["play_url"].(string); ok {
+		rec.PlayURL = v
+	}
+	if v, ok := res.Data["stream_id"].(string); ok {
+		rec.StreamID = v
+	}
+
+	// 失败判定与原因细分
+	failReason, _ := res.Data["fail_reason"].(string)
+	switch {
+	case callErr != nil:
+		rec.Success = false
+		rec.FailReason = failReason
+		if rec.FailReason == "" {
+			rec.FailReason = "tool_error"
+		}
+		rec.Error = callErr.Error()
+	case res.IsError || failReason != "":
+		rec.Success = false
+		rec.FailReason = failReason
+		if rec.FailReason == "" {
+			rec.FailReason = "tool_error"
+		}
+		if v, ok := res.Data["error"].(string); ok {
+			rec.Error = v
+		} else {
+			rec.Error = content
+		}
+	default:
+		// 有 play_url 才算真正下发成功
+		if rec.PlayURL != "" {
+			rec.Success = true
+		} else {
+			rec.Success = false
+			rec.FailReason = "tool_error"
+			rec.Error = "工具返回成功但未生成播放地址"
+		}
+	}
+
+	if err := p.musicCalls.Append(rec); err != nil {
+		log.Printf("[pipeline] 写音乐调用日志失败: %v", err)
+	}
 }
 
 // ---- 帧构造辅助（用 map 避免与 protocol 包循环依赖）----

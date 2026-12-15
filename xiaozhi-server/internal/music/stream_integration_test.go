@@ -24,7 +24,7 @@ func TestMusicFullChainIntegration(t *testing.T) {
 		t.Skip("音源服务未启动，跳过集成测试")
 	}
 
-	songs, err := client.Search(context.Background(), "稻香")
+	songs, err := client.Search(context.Background(), "稻香", "")
 	if err != nil || len(songs) == 0 {
 		t.Fatalf("搜索失败: %v, count=%d", err, len(songs))
 	}

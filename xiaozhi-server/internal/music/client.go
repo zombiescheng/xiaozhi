@@ -38,6 +38,10 @@ type Song struct {
 	Singer   string `json:"singer"`
 	Album    string `json:"album"`
 	Duration int64  `json:"duration"`
+	Platform string `json:"platform"` // 平台 key：wy/kg/kw/tx/mg...
+	InfoKey  string `json:"info_key"` // 关联搜索时的原始解析信息
+	SongMID  string `json:"songmid"`
+	Hash     string `json:"hash"`
 }
 
 type searchResp struct {
@@ -47,10 +51,14 @@ type searchResp struct {
 	Error   string `json:"error"`
 }
 
-// Search 搜索歌曲。
-func (c *Client) Search(ctx context.Context, keyword string) ([]Song, error) {
+// Search 搜索歌曲。platform 为空时由音源服务使用默认平台。
+func (c *Client) Search(ctx context.Context, keyword, platform string) ([]Song, error) {
+	body := map[string]any{"keyword": keyword}
+	if platform != "" {
+		body["platform"] = platform
+	}
 	var out searchResp
-	if err := c.post(ctx, "/search", map[string]any{"keyword": keyword}, &out, 40*time.Second); err != nil {
+	if err := c.post(ctx, "/search", body, &out, 40*time.Second); err != nil {
 		return nil, err
 	}
 	if out.Error != "" {
@@ -65,17 +73,33 @@ type urlResp struct {
 	Source  string `json:"source"`
 	Quality string `json:"quality"`
 	Name    string `json:"name"`
+	Singer  string `json:"singer"`
 	Error   string `json:"error"`
 }
 
+// ResolveOptions 解析直链的附加参数（平台感知）。
+type ResolveOptions struct {
+	Platform string
+	InfoKey  string
+}
+
 // ResolveURL 解析歌曲播放直链。返回直链和元信息。
-func (c *Client) ResolveURL(ctx context.Context, id, quality string) (string, *urlResp, error) {
+func (c *Client) ResolveURL(ctx context.Context, id, quality string, opts ...ResolveOptions) (string, *urlResp, error) {
 	q := quality
 	if q == "" {
 		q = c.quality
 	}
+	body := map[string]any{"id": id, "quality": q}
+	if len(opts) > 0 {
+		if opts[0].Platform != "" {
+			body["platform"] = opts[0].Platform
+		}
+		if opts[0].InfoKey != "" {
+			body["info_key"] = opts[0].InfoKey
+		}
+	}
 	var out urlResp
-	if err := c.post(ctx, "/url", map[string]any{"id": id, "quality": q}, &out, 40*time.Second); err != nil {
+	if err := c.post(ctx, "/url", body, &out, 40*time.Second); err != nil {
 		return "", nil, err
 	}
 	if !out.OK || out.URL == "" {

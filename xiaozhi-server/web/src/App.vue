@@ -4,11 +4,12 @@ import { state, refresh } from './store'
 import OverviewView from './views/OverviewView.vue'
 import DevicesView from './views/DevicesView.vue'
 import CapabilitiesView from './views/CapabilitiesView.vue'
+import LLMConfigView from './views/LLMConfigView.vue'
 import ToolsView from './views/ToolsView.vue'
 import HistoryView from './views/HistoryView.vue'
 import PerformanceView from './views/PerformanceView.vue'
 import LLMLogsView from './views/LLMLogsView.vue'
-import MusicView from './views/MusicView.vue'
+import MusicHubView from './views/MusicHubView.vue'
 import WeatherView from './views/WeatherView.vue'
 import TTSView from './views/TTSView.vue'
 import ConfigView from './views/ConfigView.vue'
@@ -19,11 +20,12 @@ const nav = [
   { key: 'overview', label: '总览', icon: '◫', comp: OverviewView },
   { key: 'devices', label: '设备', icon: '▣', comp: DevicesView },
   { key: 'capabilities', label: '能力配置', icon: '◇', comp: CapabilitiesView },
+  { key: 'llm', label: 'LLM 配置', icon: '◈', comp: LLMConfigView },
   { key: 'tools', label: '工具', icon: '⚒', comp: ToolsView },
   { key: 'history', label: '对话记录', icon: '◷', comp: HistoryView },
   { key: 'performance', label: '性能分析', icon: '◫', comp: PerformanceView },
   { key: 'llmlogs', label: 'LLM 调用日志', icon: '⌁', comp: LLMLogsView },
-  { key: 'music', label: '音源与音乐', icon: '♫', comp: MusicView },
+  { key: 'music', label: '音源与音乐', icon: '♫', comp: MusicHubView },
   { key: 'weather', label: '天气与报时', icon: '☼', comp: WeatherView },
   { key: 'tts', label: '语音合成', icon: '◖', comp: TTSView },
   { key: 'config', label: '系统配置', icon: '⚙', comp: ConfigView },
@@ -36,7 +38,9 @@ const validKeys = nav.map((n) => n.key)
 // 从 URL hash 解析当前页，非法值回退到 overview
 function pageFromHash() {
   const m = location.hash.match(/^#\/?([A-Za-z0-9_-]+)/)
-  const key = m && m[1]
+  let key = m && m[1]
+  // 兼容旧书签：原「自定义源管理」已并入「音源与音乐」
+  if (key === 'musicsources') key = 'music'
   return validKeys.includes(key) ? key : 'overview'
 }
 
@@ -53,7 +57,7 @@ function select(key) {
   refresh(key)
 }
 
-// 浏览器前进/后退时同步页面（pushState 本身不触发 popstate，但后退会）
+// 浏览器前进/后退、或页面内 <a href="#/llm"> 跳转时同步页面
 function onPopState() {
   const key = pageFromHash()
   if (key !== current.value) {
@@ -65,11 +69,13 @@ function onPopState() {
 let timer = null
 onMounted(() => {
   window.addEventListener('popstate', onPopState)
+  window.addEventListener('hashchange', onPopState)
   refresh(current.value)
   timer = setInterval(() => refresh(current.value), 2000)
 })
 onUnmounted(() => {
   window.removeEventListener('popstate', onPopState)
+  window.removeEventListener('hashchange', onPopState)
   clearInterval(timer)
 })
 </script>

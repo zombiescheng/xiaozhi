@@ -39,8 +39,26 @@ export const api = {
   historyClear: () => post('/api/admin/history/clear', {}),
   performance: (scope) => get('/api/admin/performance?scope=' + (scope || 'last10')),
   musicStatus: () => get('/api/admin/music/status'),
-  musicSearch: (keyword) => get('/api/admin/music/search?keyword=' + encodeURIComponent(keyword)),
+  musicSearch: (keyword, platform) => get('/api/admin/music/search?keyword=' + encodeURIComponent(keyword) + (platform ? '&platform=' + encodeURIComponent(platform) : '')),
   musicStreams: () => get('/api/admin/music/streams'),
+  // 音乐调用日志（独立存储）
+  musicCalls: (params) => get('/api/admin/music/calls' + (params ? '?' + params : '')),
+  musicCallsStats: () => get('/api/admin/music/calls/stats'),
+  musicCallsDevices: () => get('/api/admin/music/calls/devices'),
+  musicCallsClear: () => post('/api/admin/music/calls/clear', {}),
+  musicPreview: (data) => post('/api/admin/music/preview', data),
+  // 音乐偏好（默认平台/音质）
+  musicSettings: () => get('/api/admin/music/settings'),
+  musicSettingsUpdate: (data) => post('/api/admin/music/settings', data),
+  // 自定义源管理
+  musicSources: () => get('/api/admin/music/sources'),
+  musicSourceValidate: (code) => post('/api/admin/music/sources/validate', { code }),
+  musicSourceUpload: (data) => post('/api/admin/music/sources/upload', data),
+  musicSourceImportUrl: (data) => post('/api/admin/music/sources/import-url', data),
+  musicSourceBatch: (data) => post('/api/admin/music/sources/batch', data),
+  musicSourceCode: (id) => get('/api/admin/music/sources/code?id=' + encodeURIComponent(id)),
+  musicSourceUpdate: (data) => post('/api/admin/music/sources/update', data),
+  musicSourceDelete: (data) => post('/api/admin/music/sources/delete', data),
   logs: (limit) => get('/api/admin/logs?limit=' + (limit || 200)),
   logsClear: () => post('/api/admin/logs/clear', {}),
 }
