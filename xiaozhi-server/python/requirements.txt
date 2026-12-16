@@ -22,3 +22,9 @@ imageio-ffmpeg
 # VAD 端点检测（silero_vad.py，auto 模式下服务端判停必需）
 # 模型 models/silero_vad/silero_vad.onnx（2.2MB，从 hf-mirror 下载）
 onnxruntime
+
+# 本地 Pocket-TTS 引擎（tts_pocket_engine.py + models/pocket-tts-zh-en）
+# 进程内 ONNX 推理：scipy 做重采样、sentencepiece 分词、wetext 做数字/符号归一化
+scipy
+sentencepiece
+wetext

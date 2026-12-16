@@ -34,6 +34,7 @@ xiaozhi-server/third_party/
 .env
 .env.*
 !.env.example
+!.env.*.example
 *.key
 *.pem
 

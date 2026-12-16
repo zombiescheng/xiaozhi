@@ -34,6 +34,9 @@ services:
       XIAOZHI_LLM_API_KEY: "${XIAOZHI_LLM_API_KEY:-configure-in-admin-panel}"
 
       TTS_VOICE: "${TTS_VOICE:-zh-CN-XiaoxiaoNeural}"
+      # 本地 TTS：默认 local/pocket（首次启动自动下载约 285MB 模型）；设为 edge 只用在线 TTS
+      TTS_ENGINE: "${TTS_ENGINE:-local/pocket}"
+      POCKET_TTS_ENABLE: "${POCKET_TTS_ENABLE:-true}"
       QWEATHER_API_KEY: "${QWEATHER_API_KEY:-}"
 
       # 国内直连 GitHub 慢时填镜像前缀，如 https://ghfast.top/
@@ -50,4 +53,4 @@ services:
       interval: 30s
       timeout: 5s
       retries: 3
-      start_period: 180s   # 首次启动要下载约 231MB 模型，给足宽限时间
+      start_period: 420s   # 首次启动要下载 ASR/VAD/Pocket-TTS 约 540MB 模型，给足宽限时间

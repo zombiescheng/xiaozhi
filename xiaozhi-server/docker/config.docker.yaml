@@ -1,6 +1,7 @@
 # 容器专用配置模板。占位符 @xxx@ 由 entrypoint.sh 在启动时用环境变量渲染。
 # 容器内四个服务同处一个 network namespace，服务间一律走 127.0.0.1；
 # 只有需要设备/浏览器访问的地址（OTA/WS、音乐拉流）才用 SERVER_IP。
+# （TTS 引擎由 TTS_ENGINE 环境变量渲染，默认 local/pocket，未就绪时回退 edge）
 server:
     listen_addr: ":8000"
     # 自动推导：按设备请求来源决定下发地址（局域网设备拿局域网地址、公网设备拿公网地址）。
@@ -26,6 +27,8 @@ capabilities:
         provider: http
         url: "http://127.0.0.1:8002/tts"
         voice: "@TTS_VOICE@"
+        # 默认本地 Pocket-TTS（local/pocket），可在管理台「语音合成」页运行时切换
+        engine: "@TTS_ENGINE@"
 tools:
     enabled: ["music_play", "get_time", "get_weather"]
 session:

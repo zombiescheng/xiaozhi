@@ -5,6 +5,7 @@ set -e
 CFG=/app/configs/config.docker.yaml
 MODEL_DIR=/app/models/sensevoice
 VAD_FILE=/app/models/silero_vad/silero_vad.onnx
+POCKET_DIR=/app/models/pocket-tts-zh-en
 
 echo "============================================================"
 echo " 小智自建后台 · Docker (entrypoint)"
@@ -19,6 +20,9 @@ echo "============================================================"
 : "${LLM_BASE_URL:=https://api.deepseek.com/v1}"
 : "${LLM_MODEL:=deepseek-chat}"
 : "${TTS_VOICE:=zh-CN-XiaoxiaoNeural}"
+# 默认优先用本地 Pocket-TTS；模型未就绪（如下载失败）时下方自动回退 edge
+: "${TTS_ENGINE:=local/pocket}"
+: "${POCKET_TTS_ENABLE:=true}"
 # 不强制要求 Key：镜像方式零配置即可启动，进管理台「能力配置」填真实 Key 后保存生效。
 # 占位值仅让服务正常启动，在未填真实 Key 前 LLM 对话会失败。
 : "${XIAOZHI_LLM_API_KEY:=configure-in-admin-panel}"
@@ -31,6 +35,7 @@ sed -i \
   -e "s|@LLM_BASE_URL@|${LLM_BASE_URL}|g" \
   -e "s|@LLM_MODEL@|${LLM_MODEL}|g" \
   -e "s|@TTS_VOICE@|${TTS_VOICE}|g" \
+  -e "s|@TTS_ENGINE@|${TTS_ENGINE}|g" \
   "$CFG"
 if [ "$AUTO_ADDRESS" = "true" ]; then
   echo "[entry] 自动地址已开启：设备地址按各设备请求来源推导（无需 SERVER_IP）"
@@ -74,6 +79,35 @@ else
   echo "[entry] Silero VAD 模型已存在，跳过下载。"
 fi
 
+# Pocket-TTS（本地离线 TTS，约 285MB）：缺失则从 ModelScope 下载到挂载卷持久化
+POCKET_OK=0
+if [ "$POCKET_TTS_ENABLE" != "false" ]; then
+  if python /app/python/download_pocket_tts.py; then
+    POCKET_OK=1
+  else
+    echo "[entry] ⚠ Pocket-TTS 模型未就绪，暂回退 Edge 在线 TTS；重启容器会自动重试。"
+    echo "[entry]   也可手动执行：docker exec <容器> python /app/python/download_pocket_tts.py"
+  fi
+else
+  echo "[entry] POCKET_TTS_ENABLE=false，跳过 Pocket-TTS 模型下载检查。"
+fi
+# 自动下载被关闭时，若模型已存在仍可直接使用
+if [ "$POCKET_OK" != "1" ] \
+    && [ -f "$POCKET_DIR/step_onnx_int8/step_model.onnx" ] \
+    && [ -f "$POCKET_DIR/step_onnx_int8/step_encoder.onnx" ] \
+    && [ -f "$POCKET_DIR/step_runtime.py" ] \
+    && [ -f "$POCKET_DIR/ref_adult_female.wav" ]; then
+  POCKET_OK=1
+  echo "[entry] 检测到本地 Pocket-TTS 模型已存在。"
+fi
+
+# 选定 TTS 引擎：默认本地 Pocket；本地模型不可用时回退 edge
+if [ "$TTS_ENGINE" = "local/pocket" ] && [ "$POCKET_OK" != "1" ]; then
+  echo "[entry] 本地 Pocket-TTS 未就绪，TTS 引擎回退 edge"
+  TTS_ENGINE=edge
+fi
+echo "[entry] TTS 引擎: ${TTS_ENGINE}"
+
 # ---------- 3. 环境变量（供 supervisord 子进程继承）----------
 export ASR_ENGINE=sherpa
 export ASR_MODEL_DIR=/app/models/sensevoice
@@ -84,6 +118,7 @@ export ASR_LANGUAGE=zh
 export TTS_LISTEN=127.0.0.1
 export TTS_PORT=8002
 export TTS_VOICE="${TTS_VOICE}"
+export TTS_ENGINE="${TTS_ENGINE}"
 export VAD_MODEL="${VAD_FILE}"
 export PYTHONUNBUFFERED=1
 # 关键：占位值必须 export 才会传给 Go 子进程，否则 LLM 读到空 key 直接 FATAL。

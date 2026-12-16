@@ -24,8 +24,11 @@ _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _MODEL_DIR = os.path.join(_ROOT, "models", "pocket-tts-zh-en")
 _INT8_DIR = os.path.join(_MODEL_DIR, "step_onnx_int8")
 _SPM = os.path.join(_MODEL_DIR, "chn_jpn_yue_eng_ko_spectok.bpe.model")
-# 参考音频已迁到 pocket 模型目录（原在 cosyvoice2 下，CosyVoice 删除后不再依赖）
+# 参考音频：优先用模型目录里的，缺失时回退到仓库内置资源（Docker 镜像会随代码拷贝）
 _REF_DEFAULT = os.path.join(_ROOT, "models", "pocket-tts-zh-en", "ref_adult_female.wav")
+_REF_BUNDLED = os.path.join(_ROOT, "python", "assets", "ref_adult_female.wav")
+if not os.path.isfile(_REF_DEFAULT) and os.path.isfile(_REF_BUNDLED):
+    _REF_DEFAULT = _REF_BUNDLED
 
 _RT = None
 _NORM = None

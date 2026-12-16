@@ -1,0 +1,22 @@
+# 构建上下文瘦身：Dockerfile 只用到 cmd/ internal/ python/ music-source/ configs/ docker/ 与 go.mod/go.sum
+# 本地虚拟环境、模型权重（容器首次启动自行下载）、前端依赖、二进制等都不需要进上下文
+.venv/
+venv/
+.venv-*/
+models/
+third_party/
+.tools/
+.workbuddy/
+bin/
+data/
+logs/
+test/
+web/
+*.wav
+*.bat
+*.bak*
+.env
+.env.*
+docker/data/
+python/__pycache__/
+music-source/data/logs/
