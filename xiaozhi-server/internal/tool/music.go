@@ -97,8 +97,16 @@ func (t *musicTool) Execute(ctx context.Context, args map[string]any, sess *sess
 	}
 
 	// 3. 缓存直链，生产后台代理地址
+	// 基址优先用本 WS 连接推导出的对外地址（内外网自适应），
+	// 未启用自动推导时回退到配置的固定前缀。
+	prefix := t.playPrefix
+	if sess != nil {
+		if base := sess.GetAdvertisedBase(); base != "" {
+			prefix = strings.TrimRight(base, "/")
+		}
+	}
 	id := t.store.Put(playURL, chosen.Name, chosen.Singer, "", chosen.Source)
-	proxyURL := t.playPrefix + "/api/stream/" + id
+	proxyURL := prefix + "/api/stream/" + id
 
 	speech := fmt.Sprintf("好的，为你播放 %s，%s。", chosen.Name, chosen.Singer)
 	return Result{

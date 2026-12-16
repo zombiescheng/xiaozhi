@@ -21,6 +21,11 @@ type Context struct {
 	SpeakerScore float32
 	// =======================
 
+	// AdvertisedBase 设备实际访问本服务所用的对外基址，如 http://192.168.3.14:8000。
+	// 由 WS 握手请求推导（支持反向代理头），空字符串表示未启用自动推导，
+	// 此时下游回退到配置里的固定地址。每个连接独立，天然支持内外网并存。
+	AdvertisedBase string
+
 	History []ChatMessage
 	State   State
 }
@@ -64,6 +69,20 @@ func (c *Context) GetSpeaker() (string, float32) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	return c.SpeakerID, c.SpeakerScore
+}
+
+// SetAdvertisedBase 由 WS 握手时写入对外基址（只写一次，连接生命周期内不变）。
+func (c *Context) SetAdvertisedBase(base string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.AdvertisedBase = base
+}
+
+// GetAdvertisedBase 供下游工具读取对外基址；空串表示未启用，调用方应回退到配置值。
+func (c *Context) GetAdvertisedBase() string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.AdvertisedBase
 }
 
 func (c *Context) AddMessage(role, content string) {

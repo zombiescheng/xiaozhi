@@ -1,7 +1,9 @@
 # 小智自建后台配置（M1/M2）
-# 注意：websocket_url 必须是设备能访问的局域网 IP，不能写 localhost。
+# 设备地址默认按请求来源自动推导（auto_address: true），内外网自适应，
+# 无需改 websocket_url。反向代理场景可设 auto_address: false 并填固定地址。
 server:
   listen_addr: ":8000"
+  auto_address: true
   websocket_url: "ws://192.168.1.100:8000/xiaozhi/v1/"
 
 protocol:

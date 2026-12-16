@@ -14,8 +14,10 @@ av
 opuslib
 
 # 本地 TTS 服务的可选依赖（tts_http_server.py）
-# edge-tts 走微软在线合成，免费无需 Key；av 同时用于 MP3 解码和 Opus 编码
+# edge-tts 走微软在线合成，免费无需 Key；av 用于从 ogg 容器取帧边界；
+# imageio-ffmpeg 自带 ffmpeg 二进制，用于按 frame_duration=60 编码 Opus（必需）
 edge-tts
+imageio-ffmpeg
 
 # VAD 端点检测（silero_vad.py，auto 模式下服务端判停必需）
 # 模型 models/silero_vad/silero_vad.onnx（2.2MB，从 hf-mirror 下载）

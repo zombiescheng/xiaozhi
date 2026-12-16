@@ -68,6 +68,11 @@ def main():
     else:
         print(f"发现已下载的压缩包，直接解压: {archive}")
 
+    if os.path.getsize(archive) < 150 * 1024 * 1024:
+        print(f"[ERROR] 压缩包不完整（{os.path.getsize(archive) / 1024 / 1024:.0f} MB），已删除，重启后重试。")
+        os.remove(archive)
+        sys.exit(1)
+
     print("解压中...")
     try:
         with tarfile.open(archive, "r:bz2") as tf:
@@ -81,6 +86,9 @@ def main():
             tf.extractall(MODELS_DIR, members=members)
     except Exception as e:
         print(f"[ERROR] 解压失败: {e}")
+        if os.path.isfile(archive):
+            os.remove(archive)
+            print("已删除损坏的压缩包，容器重启后会自动重新下载。")
         sys.exit(1)
 
     extracted = os.path.join(MODELS_DIR, EXTRACTED_DIR)

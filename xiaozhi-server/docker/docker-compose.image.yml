@@ -1,0 +1,53 @@
+# 通用 Docker Compose —— 直接拉取现成镜像（无需构建）
+#
+# 用法（在本目录执行）：
+#   cp .env.image.example .env   # 首次：填好 LLM 密钥即可（设备地址自动推导）
+#   docker compose -f docker-compose.image.yml up -d
+#
+# 镜像：docker.io/zombiescheng/xiaozhi-server:<IMAGE_TAG>（公开，当前提供 linux/amd64）
+# 默认 IMAGE_TAG=latest（跟随最新）；想锁定版本或回滚，在 .env 设 IMAGE_TAG=1.0.0 等固定标签。
+# 若想从源码构建（支持 ARM 自动适配），改用 docker-compose.yml。
+# 关键说明见同目录 README.md。所有可变项集中在 .env，不要改本文件。
+#
+# 架构说明：不写死 platform。镜像仓库当前仅 amd64；ARM 宿主机请改用源码构建方式。
+
+services:
+  xiaozhi:
+    image: zombiescheng/xiaozhi-server:${IMAGE_TAG:-latest}
+    container_name: xiaozhi-server
+    restart: unless-stopped
+
+    # 设备 WS/OTA、管理台、音乐拉流都走 8000；ASR/TTS/音源只在容器内通信
+    ports:
+      - "${HOST_PORT:-8000}:8000"
+
+    environment:
+      # 设备地址默认按请求来源自动推导（内外网自适应），无需填 SERVER_IP。
+      # 特殊场景（反代 Host 不对）可关掉自动、填 SERVER_IP 作为固定地址。
+      AUTO_ADDRESS: "${AUTO_ADDRESS:-true}"
+      SERVER_IP: "${SERVER_IP:-}"
+      HOST_PORT: "${HOST_PORT:-8000}"
+
+      # OpenAI 兼容 LLM；Key 默认是占位值，启动后可在管理台「能力配置」页填真实 Key
+      LLM_BASE_URL: "${LLM_BASE_URL:-https://api.deepseek.com/v1}"
+      LLM_MODEL: "${LLM_MODEL:-deepseek-chat}"
+      XIAOZHI_LLM_API_KEY: "${XIAOZHI_LLM_API_KEY:-configure-in-admin-panel}"
+
+      TTS_VOICE: "${TTS_VOICE:-zh-CN-XiaoxiaoNeural}"
+      QWEATHER_API_KEY: "${QWEATHER_API_KEY:-}"
+
+      # 国内直连 GitHub 慢时填镜像前缀，如 https://ghfast.top/
+      MODEL_MIRROR: "${MODEL_MIRROR:-}"
+
+    volumes:
+      # 模型、对话记录、日志挂到宿主机，重建容器不丢失
+      - ./data/models:/app/models
+      - ./data/history:/app/data
+      - ./data/logs:/app/logs
+
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8000/healthz"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 180s   # 首次启动要下载约 231MB 模型，给足宽限时间

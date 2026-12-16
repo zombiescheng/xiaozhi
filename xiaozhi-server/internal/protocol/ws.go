@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"github.com/local/xiaozhi-server/internal/advertise"
 	"github.com/local/xiaozhi-server/internal/pipeline"
 	"github.com/local/xiaozhi-server/internal/session"
 )
@@ -27,14 +28,15 @@ var upgrader = websocket.Upgrader{
 
 // WSServer WebSocket 服务，同时实现 pipeline.Sender。
 type WSServer struct {
-	path       string
-	pipe       *pipeline.Pipeline
-	sampleRate int
-	devices    *DeviceRegistry
+	path        string
+	pipe        *pipeline.Pipeline
+	sampleRate  int
+	devices     *DeviceRegistry
+	autoAddress bool // 是否从握手请求自动推导对外基址
 }
 
-func NewWSServer(path string, pipe *pipeline.Pipeline, sampleRate int, devices *DeviceRegistry) *WSServer {
-	return &WSServer{path: path, pipe: pipe, sampleRate: sampleRate, devices: devices}
+func NewWSServer(path string, pipe *pipeline.Pipeline, sampleRate int, devices *DeviceRegistry, autoAddress bool) *WSServer {
+	return &WSServer{path: path, pipe: pipe, sampleRate: sampleRate, devices: devices, autoAddress: autoAddress}
 }
 
 // Devices 暴露注册表给管理 API。
@@ -90,6 +92,14 @@ func (s *WSServer) handle(w http.ResponseWriter, r *http.Request) {
 		sid = randomID()
 	}
 	sess := session.NewContext(deviceID, sid)
+	// 从握手请求推导本连接可达的对外基址，供音乐拉流等下游复用。
+	// 每个连接独立保存，公网与局域网设备可同时在线而拿到各自的地址。
+	if s.autoAddress {
+		if base := advertise.BaseFromRequest(r); base != "" {
+			sess.SetAdvertisedBase(base)
+			log.Printf("[ws] 会话对外基址: %s (host=%s)", base, r.Host)
+		}
+	}
 	sender := &connSender{conn: conn, devices: s.devices, sid: sid}
 
 	// 注册到在线设备表，供管理台实时查看

@@ -1,5 +1,6 @@
-# syntax=docker/dockerfile:1
-# 小智自建后台 —— 适配飞牛 NAS / 通用 Linux（x86_64 与 ARM64 均可用）
+# 小智自建后台 —— 通用 Linux / Docker（x86_64 与 ARM64 均可用）
+# 刻意不写 # syntax=docker/dockerfile:1：那会强制 BuildKit 每次去 Docker Hub
+# 拉取前端镜像，国内常被限流(429)。本文件只用基础指令，内置前端即可解析。
 #
 # 构建（在 xiaozhi-server 目录执行）：
 #   docker build -f docker/Dockerfile -t xiaozhi-server:local .

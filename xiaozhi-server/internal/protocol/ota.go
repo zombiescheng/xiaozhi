@@ -6,6 +6,8 @@ import (
 	"log"
 	"net/http"
 	"time"
+
+	"github.com/local/xiaozhi-server/internal/advertise"
 )
 
 // OTA 引导接口。
@@ -18,12 +20,27 @@ import (
 //     2. firmware.url 留空 → 不触发固件升级；
 //     3. 不返回 activation → 设备视为已绑定，跳过激活流程。
 type OTAHandler struct {
-	websocketURL string
+	websocketURL string // 固定 WS 地址（auto 推导失败时的回退值）
 	otaPath      string
+	wsPath       string
+	autoAddress  bool // 是否按请求来源自动推导 WS 地址
 }
 
-func NewOTAHandler(websocketURL, otaPath string) *OTAHandler {
-	return &OTAHandler{websocketURL: websocketURL, otaPath: otaPath}
+// NewOTAHandler 构造 OTA handler。
+// autoAddress=true 时优先用设备请求的 Host 生成 WS 地址（内外网自适应），
+// 推导失败（如 Host 为回环地址）才回退到 websocketURL。
+func NewOTAHandler(websocketURL, otaPath, wsPath string, autoAddress bool) *OTAHandler {
+	return &OTAHandler{websocketURL: websocketURL, otaPath: otaPath, wsPath: wsPath, autoAddress: autoAddress}
+}
+
+// urlFor 返回本次请求应下发给设备的 WS 地址。
+func (h *OTAHandler) urlFor(r *http.Request) string {
+	if h.autoAddress {
+		if url := advertise.WSURL(advertise.BaseFromRequest(r), h.wsPath); url != "" {
+			return url
+		}
+	}
+	return h.websocketURL
 }
 
 func (h *OTAHandler) Register(mux *http.ServeMux) {
@@ -58,9 +75,12 @@ func (h *OTAHandler) handle(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewDecoder(r.Body).Decode(&req)
 	log.Printf("[ota] 固件版本=%s 板型=%s 协议版本=%d", req.Application.Version, req.Board, req.Version)
 
+	wsURL := h.urlFor(r)
+	log.Printf("[ota] 下发 websocket.url=%s (auto=%v, host=%s)", wsURL, h.autoAddress, r.Host)
+
 	resp := map[string]any{
 		"websocket": map[string]any{
-			"url":   h.websocketURL,
+			"url":   wsURL,
 			"token": "",
 		},
 		"server_time": map[string]any{

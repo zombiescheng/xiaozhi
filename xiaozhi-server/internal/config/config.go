@@ -92,6 +92,14 @@ type WeatherConfig struct {
 type ServerConfig struct {
 	ListenAddr   string `yaml:"listen_addr"`
 	WebSocketURL string `yaml:"websocket_url"`
+	// AutoAddress 是否按设备请求来源自动推导 WS/音乐地址（内外网自适应）。
+	// 指针类型：nil=未配置（默认开启）；显式 false 则只用 WebSocketURL 固定地址。
+	AutoAddress *bool `yaml:"auto_address"`
+}
+
+// AutoAddressEnabled 返回是否启用地址自动推导，默认开启。
+func (c *ServerConfig) AutoAddressEnabled() bool {
+	return c.AutoAddress == nil || *c.AutoAddress
 }
 
 // ProtocolConfig 协议路由路径。

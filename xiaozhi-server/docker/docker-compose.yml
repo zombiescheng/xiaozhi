@@ -1,9 +1,11 @@
-# 飞牛 NAS / 通用 Linux Docker Compose
+# 通用 Docker Compose —— 从源码本地构建
 #
-# 用法（在 docker 目录执行）：
-#   cd docker
-#   cp .env.example .env      # 首次：填好 NAS IP、LLM 地址与密钥
+# 用法（在本目录执行）：
+#   cp .env.example .env      # 首次：填好 LLM 密钥即可（设备地址自动推导）
 #   docker compose up -d --build
+#
+# 若想直接用现成镜像（不构建），改用 docker-compose.image.yml：
+#   docker compose -f docker-compose.image.yml up -d
 #
 # 关键说明见同目录 README.md。所有可变项集中在 .env，不要改本文件。
 
@@ -12,9 +14,7 @@ services:
     build:
       context: ..            # 构建上下文是 xiaozhi-server/（Dockerfile 在 docker/ 下）
       dockerfile: docker/Dockerfile
-      args:
-        # 一般无需指定，buildx 会按目标机器自动选 amd64 / arm64
-        # TARGETARCH: amd64
+      # TARGETARCH 由 buildx 按目标平台自动注入，无需在此声明
     image: xiaozhi-server:local
     container_name: xiaozhi-server
     restart: unless-stopped
@@ -26,14 +26,16 @@ services:
 
     # 全部可变配置通过 .env 注入，entrypoint 会渲染进 config.docker.yaml。
     environment:
-      # 设备用来连服务的地址：填飞牛 NAS 的局域网 IP（不要写 127.0.0.1）
-      NAS_IP: "${NAS_IP:?请在 .env 设置 NAS_IP 为飞牛 NAS 的局域网 IP}"
+      # 设备地址默认按请求来源自动推导（内外网自适应），无需填 SERVER_IP。
+      # 特殊场景（反代 Host 不对）可关掉自动、填 SERVER_IP 作为固定地址。
+      AUTO_ADDRESS: "${AUTO_ADDRESS:-true}"
+      SERVER_IP: "${SERVER_IP:-}"
       HOST_PORT: "${HOST_PORT:-8000}"
 
       # LLM 网关（OpenAI 兼容）：地址、模型名、密钥
       LLM_BASE_URL: "${LLM_BASE_URL:-https://api.deepseek.com/v1}"
       LLM_MODEL: "${LLM_MODEL:-deepseek-chat}"
-      XIAOZHI_LLM_API_KEY: "${XIAOZHI_LLM_API_KEY:?请在 .env 设置 LLM API Key}"
+      XIAOZHI_LLM_API_KEY: "${XIAOZHI_LLM_API_KEY:-configure-in-admin-panel}"
 
       # TTS 音色与和风天气（天气可留空，后台配置页也能填）
       TTS_VOICE: "${TTS_VOICE:-zh-CN-XiaoxiaoNeural}"
