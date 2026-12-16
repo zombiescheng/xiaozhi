@@ -86,6 +86,8 @@ export TTS_PORT=8002
 export TTS_VOICE="${TTS_VOICE}"
 export VAD_MODEL="${VAD_FILE}"
 export PYTHONUNBUFFERED=1
+# 关键：占位值必须 export 才会传给 Go 子进程，否则 LLM 读到空 key 直接 FATAL。
+export XIAOZHI_LLM_API_KEY="${XIAOZHI_LLM_API_KEY}"
 
 echo "[entry] 启动 supervisord（4 个服务：Go / ASR / TTS / 音源）..."
 exec supervisord -c /app/docker/supervisord.conf
