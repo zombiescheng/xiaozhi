@@ -9,6 +9,13 @@
 | 拉现成镜像 | `docker-compose.image.yml` | 不想构建，直接跑官方镜像（当前提供 linux/amd64）|
 | 本地源码构建 | `docker-compose.yml` | 想改代码 / ARM 机器 / 无现成镜像 |
 
+## 管理台登录和升级
+
+- 账号为 admin。可在 docker/.env 设置 XIAOZHI_ADMIN_PASSWORD，留空时首次启动生成随机密码，保存在宿主机 docker/data/history/admin-password。远程访问请使用 HTTPS 并保留原始 Host。
+- 更新旧版本前先备份旧容器的 /app/configs/config.docker.yaml 和 /app/music-source/data。旧版若未挂载这些文件，直接重建会丢失它们。原配置可能包含旧密钥，请轮换后通过环境变量或管理台重新配置。旧音源可在首次启动前复制到 docker/data/music/，请妥善保护其中的私有脚本。
+- 新版每次启动从只读模板重新生成基础配置，并优先使用 data/history/overrides/config.docker.yaml 中已保存的管理台设置。该文件可能含明文密钥，请限制访问并备份。模型、对话、配置和音源随宿主机目录保留。
+- 镜像方式需要使用包含本次修改的镜像。仅更新 Compose 文件不会给旧镜像增加鉴权和配置持久化功能。
+
 ## 一、前置说明
 
 - 实测整套常驻内存约 **490MB**（其中 ASR 推理进程占约 358MB）；启用本地 Pocket-TTS 后 onnxruntime 推理会再占用数百 MB（按句合成，常驻模型），宿主机建议 ≥2GB 内存，4GB 及以上宽裕。
@@ -25,7 +32,7 @@
 
 ```bash
 cd /path/to/xiaozhi-server/docker
-mkdir -p data/models/silero_vad data/history data/logs
+mkdir -p data/models/silero_vad data/history data/music data/logs
 ```
 
 模型会自动下载到 `data/models/`；如果不想等下载，可手动把模型放进去，启动时检测到已存在会跳过：
@@ -119,7 +126,8 @@ docker stats xiaozhi-server  # 看实时内存/CPU 占用
 | 宿主机路径 | 容器内 | 内容 |
 |---|---|---|
 | `data/models/` | `/app/models` | ASR/VAD 模型 + Pocket-TTS 本地 TTS 模型（避免重复下载）|
-| `data/history/` | `/app/data` | 对话记录 `history.jsonl` |
+| `data/history/` | `/app/data` | 对话记录、管理密码和后台设置 |
+| `data/music/` | `/app/music-source/data` | 自定义音源、索引及偏好 |
 | `data/logs/` | `/app/logs` | 服务日志 |
 
 ## 五、常见问题

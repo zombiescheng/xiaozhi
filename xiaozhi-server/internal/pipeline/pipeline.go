@@ -143,25 +143,25 @@ func (p *Pipeline) OnListen(ctx context.Context, sess *session.Context, state, m
 		// 一首歌几分钟，若按回声逻辑压到播放结束，用户等于被锁在外面。
 		// 这里直接打断本轮（停音乐），并记 deferred 让 Run 收尾时立刻进入收音。
 		p.state.mu.Lock()
-		playingMusic := p.state.music[sess.SessionID]
-		if playingMusic {
+		st := sess.GetState()
+		if st == session.StateThinking || st == session.StateSpeaking {
+			if mode != "" {
+				p.state.modes[sess.SessionID] = mode
+			}
 			p.state.deferred[sess.SessionID] = true
+			// Cancel this turn only. Run owns the transition back to listening.
+			var interrupt context.CancelFunc
+			if p.state.music[sess.SessionID] {
+				interrupt = p.state.aborts[sess.SessionID]
+			}
+			p.state.mu.Unlock()
+			if interrupt != nil {
+				interrupt()
+				log.Printf("[pipeline] 会话 %s 唤醒打断音乐", sess.SessionID)
+			}
+			return nil
 		}
 		p.state.mu.Unlock()
-		if playingMusic {
-			log.Printf("[pipeline] 会话 %s 音乐播放中收到 listen %s，打断音乐", sess.SessionID, state)
-			p.OnAbort(sess, "user_interrupt_music")
-			return nil
-		}
-
-		if st := sess.GetState(); st == session.StateThinking || st == session.StateSpeaking {
-			p.state.mu.Lock()
-			p.state.deferred[sess.SessionID] = true
-			p.state.mu.Unlock()
-			log.Printf("[pipeline] 会话 %s 播放/思考期间收到 listen %s：延后到本轮结束再收音（防回声，同时避免状态错位）",
-				sess.SessionID, state)
-			return nil
-		}
 		// 播放刚结束的瞬间也照常进收音：残留尾音交给 VAD 峰值门槛 + 回声相似度
 		// 过滤去挡。用“拒绝进收音”来挡回声，代价就是设备在听、服务端聋了。
 		p.enterListening(ctx, sess, mode, "")
@@ -172,6 +172,7 @@ func (p *Pipeline) OnListen(ctx context.Context, sess *session.Context, state, m
 		delete(p.state.buffers, sess.SessionID)
 		if v := p.state.vad[sess.SessionID]; v != nil {
 			v.triggered = true
+			v.pending = nil
 		}
 		p.state.mu.Unlock()
 		// 同步执行一轮；若中途 abort 则 ctx 被取消
@@ -239,29 +240,55 @@ func (p *Pipeline) looksLikeEcho(sess *session.Context, text string) bool {
 // 每帧前面加 2 字节大端长度前缀，保留帧边界。Opus 是变长帧，把帧直接拼起来
 // 会让下游无法拆分（sherpa-http 的 Opus 解码必须逐帧进行）。长度前缀在小端序
 // 机器上也保持大端写入，Python 侧按同样的 2 字节大端解析。
-func (p *Pipeline) AppendAudio(sess *session.Context, opus []byte) {
+// 返回 true 表示本轮已达帧数或字节上限，调用方应结束本轮收音。
+func (p *Pipeline) AppendAudio(sess *session.Context, opus []byte) bool {
 	p.state.mu.Lock()
 	defer p.state.mu.Unlock()
-	if _, ok := p.state.buffers[sess.SessionID]; !ok {
-		p.state.buffers[sess.SessionID] = nil
+	v := p.state.vad[sess.SessionID]
+	if v == nil || v.triggered || len(opus) == 0 {
+		return false
 	}
 	buf := p.state.buffers[sess.SessionID]
 	n := len(opus)
-	if n > 0xFFFF {
-		n = 0xFFFF // 单帧上限 64KB，实际 Opus 60ms 帧约几十~几百字节
-		opus = opus[:n]
+	if n > 0xFFFF || len(buf)+2+n > maxAudioBytes || v.frameCount >= maxAudioFrames {
+		return true
 	}
+	v.frameCount++
 	buf = append(buf, byte(n>>8), byte(n))
 	buf = append(buf, opus...)
 	p.state.buffers[sess.SessionID] = buf
 
 	// auto 模式：把帧暂存，由 CheckVAD 定时批量送 Python Silero VAD 检测。
 	// 不用帧大小判断——真机固定码率下静音帧也有 ~147 字节，完全不可靠。
-	if v := p.state.vad[sess.SessionID]; v != nil && !v.triggered {
-		v.frameCount++
-		frame := append([]byte(nil), opus...)
-		frame = frame[:min(len(frame), 0xFFFF)]
-		v.pending = append(v.pending, frame)
+	if v.enabled && p.vadClient != nil {
+		v.pending = append(v.pending, append([]byte(nil), opus...))
+	}
+	return len(buf) >= maxAudioBytes || v.frameCount >= maxAudioFrames
+}
+
+const (
+	maxAudioFrames = 2000 // 120 seconds at the negotiated 60 ms per frame.
+	maxAudioBytes  = 2 << 20
+)
+
+// Release is called once after the connection's final turn has exited.
+func (p *Pipeline) Release(sess *session.Context) {
+	id := sess.SessionID
+	p.state.mu.Lock()
+	delete(p.state.buffers, id)
+	delete(p.state.aborts, id)
+	delete(p.state.vad, id)
+	delete(p.state.deferred, id)
+	delete(p.state.lastReply, id)
+	delete(p.state.replyAt, id)
+	delete(p.state.modes, id)
+	delete(p.state.music, id)
+	delete(p.state.vadErrAt, id)
+	p.state.mu.Unlock()
+	if p.vadClient != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		p.vadClient.Release(ctx, id)
 	}
 }
 
@@ -335,6 +362,9 @@ func (p *Pipeline) CheckVAD(sess *session.Context, silenceFrames int) bool {
 		// 旧实现置 true 后不再复位，AppendAudio 会永久跳过后续帧 ——
 		// 一次误判就等于这个会话再也听不到人说话，用户后面怎么叫都没反应。
 		v.triggered = false
+		v.frameCount = 0
+		v.voiceFrames = 0
+		p.state.buffers[sess.SessionID] = nil
 		p.state.mu.Unlock()
 		log.Printf("[vad] session=%s 忽略疑似回声判停：peak=%.3f voiceFrames=%d frames=%d（本轮重新开始）",
 			sess.SessionID, peak, voiceFrames, frameCount)
@@ -378,6 +408,7 @@ func (p *Pipeline) OnAbort(sess *session.Context, reason string) {
 	cancel := p.state.aborts[sess.SessionID]
 	delete(p.state.aborts, sess.SessionID)
 	delete(p.state.buffers, sess.SessionID)
+	delete(p.state.vad, sess.SessionID)
 	p.state.mu.Unlock()
 	if cancel != nil {
 		cancel()
@@ -466,11 +497,12 @@ func (p *Pipeline) Run(parent context.Context, sess *session.Context, audioIn []
 		}
 		p.state.mu.Lock()
 		mode := p.state.modes[sess.SessionID]
+		delete(p.state.deferred, sess.SessionID)
 		p.state.mu.Unlock()
 		if mode == "" {
 			mode = "auto"
 		}
-		p.enterListening(context.Background(), sess, mode, "（本轮提前结束，恢复收音）")
+		p.enterListening(parent, sess, mode, "（本轮提前结束，恢复收音）")
 	}()
 
 	// 1. ASR：上行 Opus → PCM → 文字（codec 为 noop 时透传）
@@ -485,6 +517,9 @@ func (p *Pipeline) Run(parent context.Context, sess *session.Context, audioIn []
 	text, err := asr.Transcribe(ctx, pcm, 16000)
 	if err != nil {
 		return fmt.Errorf("语音识别: %w", err)
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
 	}
 	tm.setASR(time.Since(t))
 	tm.stage("ASR", fmt.Sprintf("解码 %dms 识别 %dms：%q", tm.decodeMS, tm.asrMS, text))
@@ -531,6 +566,8 @@ func (p *Pipeline) Run(parent context.Context, sess *session.Context, audioIn []
 	defer func() {
 		if ttsStarted {
 			_ = p.sender.SendText(newTTSFrame(sess.SessionID, "stop", ""))
+		}
+		if completed || ttsStarted {
 			p.state.mu.Lock()
 			// 记下这一句回复，供回声相似度过滤比对
 			p.state.lastReply[sess.SessionID] = assistantText
@@ -542,11 +579,11 @@ func (p *Pipeline) Run(parent context.Context, sess *session.Context, audioIn []
 			log.Printf("[pipeline] 会话 %s TTS 结束", sess.SessionID)
 			// 播放期间设备发过来的 listen start 现在可以兑现了：
 			// 设备一直守在收音状态并推流，这里直接把服务端补上，两边不再错位。
-			if deferred {
+			if deferred && parent.Err() == nil {
 				if mode == "" {
 					mode = "auto"
 				}
-				p.enterListening(context.Background(), sess, mode, "（播放结束，兑现播放期间收到的 listen）")
+				p.enterListening(parent, sess, mode, "（播放结束，兑现播放期间收到的 listen）")
 			}
 		}
 	}()
@@ -619,10 +656,17 @@ func (p *Pipeline) Run(parent context.Context, sess *session.Context, audioIn []
 		}
 	}()
 
+	// Every return path, including first-round LLM errors, must stop both workers.
+	// Drain synthesis before closing audio because the synthesizer produces audio.
+	finishSynth := sync.OnceFunc(func() { close(synthCh); synthWG.Wait() })
+	finishAudio := sync.OnceFunc(func() { close(audioCh); sendWG.Wait() })
+	defer finishAudio()
+	defer finishSynth()
+
 	var pending strings.Builder
 	enqueue := func(text string) {
 		text = strings.TrimSpace(text)
-		if text == "" || !hasSpeakable(text) {
+		if ctx.Err() != nil || text == "" || !hasSpeakable(text) {
 			return
 		}
 		tm.markFirstEnqueue()
@@ -736,6 +780,9 @@ func (p *Pipeline) Run(parent context.Context, sess *session.Context, audioIn []
 				}
 			}
 		}
+		if ctx.Err() != nil {
+			break
+		}
 		flush()
 		if round > 0 && roundText.Len() > 0 {
 			toolBroadcastOK = true
@@ -831,13 +878,15 @@ func (p *Pipeline) Run(parent context.Context, sess *session.Context, audioIn []
 		flush()
 	}
 
-	close(synthCh) // 通知 worker 收工
-	synthWG.Wait() // 等所有句子合成完（此时播报语已进 audioCh）
+	finishSynth()
 
 	// 音乐接在播报之后：设备端是同一条音频通路，顺序必须严格
 	if musicCh != nil {
 		select {
 		case mf := <-musicCh:
+			if ctx.Err() != nil {
+				break
+			}
 			if mf.err != nil {
 				log.Printf("[pipeline] 会话 %s 音乐转码失败: %v（设备不会出声）", sess.SessionID, mf.err)
 			} else if len(mf.frames) > 0 {
@@ -857,9 +906,6 @@ func (p *Pipeline) Run(parent context.Context, sess *session.Context, audioIn []
 						break PUSH
 					}
 				}
-				p.state.mu.Lock()
-				delete(p.state.music, sess.SessionID)
-				p.state.mu.Unlock()
 			}
 		case <-time.After(musicTranscodeTimeout):
 			log.Printf("[pipeline] 会话 %s 音乐转码超时，跳过播放", sess.SessionID)
@@ -867,8 +913,11 @@ func (p *Pipeline) Run(parent context.Context, sess *session.Context, audioIn []
 		}
 	}
 
-	close(audioCh) // 全部音频（播报 + 音乐）入队完毕
-	sendWG.Wait()  // 等所有音频帧按 60ms 节奏发完
+	finishAudio()
+	// Queuing the last frame can precede playback by up to 512 frames.
+	p.state.mu.Lock()
+	delete(p.state.music, sess.SessionID)
+	p.state.mu.Unlock()
 	tm.stage("下发", fmt.Sprintf("%d 帧 / 耗时 %dms", tm.ttsChunks, tm.sendMS))
 	if assistantText != "" {
 		sess.AddMessage("assistant", assistantText)

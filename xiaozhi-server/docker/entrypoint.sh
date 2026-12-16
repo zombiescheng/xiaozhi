@@ -24,11 +24,11 @@ echo "============================================================"
 : "${TTS_ENGINE:=local/pocket}"
 : "${POCKET_TTS_ENABLE:=true}"
 # 不强制要求 Key：镜像方式零配置即可启动，进管理台「能力配置」填真实 Key 后保存生效。
-# 占位值仅让服务正常启动，在未填真实 Key 前 LLM 对话会失败。
+# 未填真实 Key 前只开放管理台配置，LLM 对话不可用。
 : "${XIAOZHI_LLM_API_KEY:=configure-in-admin-panel}"
 
 # 替换配置里的 @占位符@（用 | 作分隔符，避免 URL 里的 / 冲突）
-sed -i \
+sed \
   -e "s|@AUTO_ADDRESS@|${AUTO_ADDRESS}|g" \
   -e "s|@SERVER_IP@|${SERVER_IP}|g" \
   -e "s|@HOST_PORT@|${HOST_PORT}|g" \
@@ -36,7 +36,7 @@ sed -i \
   -e "s|@LLM_MODEL@|${LLM_MODEL}|g" \
   -e "s|@TTS_VOICE@|${TTS_VOICE}|g" \
   -e "s|@TTS_ENGINE@|${TTS_ENGINE}|g" \
-  "$CFG"
+  /app/docker/config.template.yaml > "$CFG"
 if [ "$AUTO_ADDRESS" = "true" ]; then
   echo "[entry] 自动地址已开启：设备地址按各设备请求来源推导（无需 SERVER_IP）"
 else
@@ -101,6 +101,12 @@ if [ "$POCKET_OK" != "1" ] \
   echo "[entry] 检测到本地 Pocket-TTS 模型已存在。"
 fi
 
+# 管理台持久化的选择优先，仍然执行下面的模型可用性检查。
+SAVED_ENGINE=$(PYTHONPATH=/app/python python -c 'from start_all import read_tts_engine; print(read_tts_engine("/app/data/overrides/config.docker.yaml"))')
+if [ -n "$SAVED_ENGINE" ]; then
+  TTS_ENGINE="$SAVED_ENGINE"
+fi
+
 # 选定 TTS 引擎：默认本地 Pocket；本地模型不可用时回退 edge
 if [ "$TTS_ENGINE" = "local/pocket" ] && [ "$POCKET_OK" != "1" ]; then
   echo "[entry] 本地 Pocket-TTS 未就绪，TTS 引擎回退 edge"
@@ -121,7 +127,7 @@ export TTS_VOICE="${TTS_VOICE}"
 export TTS_ENGINE="${TTS_ENGINE}"
 export VAD_MODEL="${VAD_FILE}"
 export PYTHONUNBUFFERED=1
-# 关键：占位值必须 export 才会传给 Go 子进程，否则 LLM 读到空 key 直接 FATAL。
+# 未配置的占位值由 Go 识别，不会向上游发起请求。
 export XIAOZHI_LLM_API_KEY="${XIAOZHI_LLM_API_KEY}"
 
 echo "[entry] 启动 supervisord（4 个服务：Go / ASR / TTS / 音源）..."

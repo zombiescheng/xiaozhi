@@ -1,22 +1,15 @@
-# 构建上下文瘦身：Dockerfile 只用到 cmd/ internal/ python/ music-source/ configs/ docker/ 与 go.mod/go.sum
-# 本地虚拟环境、模型权重（容器首次启动自行下载）、前端依赖、二进制等都不需要进上下文
-.venv/
-venv/
-.venv-*/
-models/
-third_party/
-.tools/
-.workbuddy/
-bin/
-data/
-logs/
-test/
-web/
-*.wav
-*.bat
-*.bak*
-.env
-.env.*
-docker/data/
-python/__pycache__/
-music-source/data/logs/
+# Only send files consumed by docker/Dockerfile.
+**
+!go.mod
+!go.sum
+!cmd/**/*.go
+!internal/**/*.go
+!internal/web/dist/**
+!music-source/*.mjs
+!music-source/package*.json
+!python/*.py
+!python/requirements.txt
+!docker/Dockerfile
+!docker/config.docker.yaml
+!docker/entrypoint.sh
+!docker/supervisord.conf

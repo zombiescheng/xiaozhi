@@ -2,6 +2,8 @@ package protocol
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"log"
 	"net/http"
@@ -22,8 +24,6 @@ const vadSilenceFrames = 20
 var upgrader = websocket.Upgrader{
 	ReadBufferSize:  4096,
 	WriteBufferSize: 4096,
-	// 家庭自建场景：接受所有 Origin。上公网时需按配置校验 Origin。
-	CheckOrigin: func(r *http.Request) bool { return true },
 }
 
 // WSServer WebSocket 服务，同时实现 pipeline.Sender。
@@ -60,12 +60,14 @@ type connSender struct {
 func (c *connSender) SendText(frame any) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	_ = c.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
 	return c.conn.WriteJSON(frame)
 }
 
 func (c *connSender) SendAudio(opus []byte) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	_ = c.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
 	err := c.conn.WriteMessage(websocket.BinaryMessage, opus)
 	if err == nil && c.devices != nil {
 		c.devices.AddFrames(c.sid, 0, 1)
@@ -79,19 +81,13 @@ func (s *WSServer) handle(w http.ResponseWriter, r *http.Request) {
 		log.Printf("[ws] 升级失败: %v", err)
 		return
 	}
-	defer conn.Close()
-
-	// 从握手头取设备标识
+	conn.SetReadLimit(64 << 10)
 	deviceID := r.Header.Get("Device-Id")
 	clientID := r.Header.Get("Client-Id")
-	sid := clientID
-	if sid == "" {
-		sid = deviceID
-	}
-	if sid == "" {
-		sid = randomID()
-	}
+	// A reconnect may overlap its predecessor. Never share its buffers or cancellation.
+	sid := randomID()
 	sess := session.NewContext(deviceID, sid)
+	sess.ClientID = clientID
 	// 从握手请求推导本连接可达的对外基址，供音乐拉流等下游复用。
 	// 每个连接独立保存，公网与局域网设备可同时在线而拿到各自的地址。
 	if s.autoAddress {
@@ -106,9 +102,12 @@ func (s *WSServer) handle(w http.ResponseWriter, r *http.Request) {
 	s.devices.Register(sess)
 	defer s.devices.Unregister(sid)
 
-	// 为该连接创建独立管线（注入 sender）
-	// 注意：Pipeline 的 buf/abort 已按 sessionID 隔离，可共享；
-	// 这里用闭包把 sender 绑定到本连接的会话。
+	turns := &connectionTurns{pipe: s.pipe.WithSender(sender), sess: sess}
+	defer func() {
+		conn.Close()
+		turns.abort("disconnect")
+		turns.pipe.Release(sess)
+	}()
 	log.Printf("[ws] 设备连接 device=%s client=%s session=%s", deviceID, clientID, sid)
 	defer log.Printf("[ws] 设备断开 session=%s", sid)
 
@@ -123,7 +122,7 @@ func (s *WSServer) handle(w http.ResponseWriter, r *http.Request) {
 		}
 		switch mt {
 		case websocket.TextMessage:
-			if err := s.handleText(r.Context(), conn, sender, sess, data); err != nil {
+			if err := s.handleText(r.Context(), turns, sender, sess, data); err != nil {
 				log.Printf("[ws] 处理文本帧失败 session=%s: %v", sid, err)
 			}
 		case websocket.BinaryMessage:
@@ -136,35 +135,60 @@ func (s *WSServer) handle(w http.ResponseWriter, r *http.Request) {
 			// 上行 Opus 帧（v1 裸 Opus）；v2/v3 带头部，M1 先按 v1 处理，
 			// 后续按需在 decodeBinaryFrame 里剥离头部。
 			opus := decodeBinaryFrame(data)
-			s.pipe.AppendAudio(sess, opus)
+			full := turns.pipe.AppendAudio(sess, opus)
 			s.devices.AddFrames(sid, 1, 0)
-			// auto/realtime 模式：设备端不判停，由服务端 VAD 检测静音后
-			// 自动补一个 listen stop，触发 ASR→LLM→TTS 一轮。
-			// 用带 sender 的管线视图，回复才能发回本连接。
-			if s.pipe.CheckVAD(sess, vadSilenceFrames) {
-				// 必须异步：OnListen→Run 是一整轮 ASR/LLM/TTS，同步执行会占住读循环，
-				// 期间设备发来的 abort、listen start、连接断开全都读不到。
-				// 点歌要连播几分钟，同步的话用户喊话打断要等歌放完才生效。
-				pipe := s.pipe.WithSender(sender)
-				go func(sess *session.Context) {
-					if err := pipe.OnListen(r.Context(), sess, "stop", "auto-vad"); err != nil {
-						log.Printf("[ws] VAD 判停后处理失败 session=%s: %v", sid, err)
-					}
-				}(sess)
+			if full || turns.pipe.CheckVAD(sess, vadSilenceFrames) {
+				turns.stop(r.Context())
 			}
 		}
 	}
 }
 
+// Only the connection's reader accesses these fields. Publish cancellation
+// before launching the worker so an immediate abort cannot get lost.
+type connectionTurns struct {
+	pipe   *pipeline.Pipeline
+	sess   *session.Context
+	cancel context.CancelFunc
+	done   chan struct{}
+}
+
+func (t *connectionTurns) stop(parent context.Context) {
+	if t.sess.GetState() != session.StateListening {
+		return
+	}
+	// The previous turn can still be finishing its history write.
+	if t.done != nil {
+		<-t.done
+	}
+	ctx, cancel := context.WithCancel(parent)
+	done := make(chan struct{})
+	t.cancel, t.done = cancel, done
+	t.sess.SetState(session.StateThinking)
+	go func() {
+		defer close(done)
+		defer cancel()
+		if err := t.pipe.OnListen(ctx, t.sess, "stop", ""); err != nil && ctx.Err() == nil {
+			log.Printf("[ws] 对话处理失败 session=%s: %v", t.sess.SessionID, err)
+		}
+	}()
+}
+
+func (t *connectionTurns) abort(reason string) {
+	if t.cancel != nil {
+		t.cancel()
+		<-t.done
+		t.done, t.cancel = nil, nil
+	}
+	t.pipe.OnAbort(t.sess, reason)
+}
+
 // handleText 处理设备发来的 JSON 文本帧。
-func (s *WSServer) handleText(ctx context.Context, conn *websocket.Conn, sender *connSender, sess *session.Context, raw []byte) error {
+func (s *WSServer) handleText(ctx context.Context, turns *connectionTurns, sender *connSender, sess *session.Context, raw []byte) error {
 	var f Frame
 	if err := json.Unmarshal(raw, &f); err != nil {
 		return err
 	}
-	// 为该帧构造一个绑定 sender 的临时管线视图（通过接口注入）
-	pipe := s.pipe.WithSender(sender)
-
 	switch f.Type {
 	case "hello":
 		log.Printf("[ws] hello session=%s features=%v version=%d", sess.SessionID, f.Features, f.Version)
@@ -179,9 +203,13 @@ func (s *WSServer) handleText(ctx context.Context, conn *websocket.Conn, sender 
 		}
 		return nil
 	case "listen":
-		return pipe.OnListen(ctx, sess, f.State, f.Mode)
+		if f.State == "stop" {
+			turns.stop(ctx)
+			return nil
+		}
+		return turns.pipe.OnListen(ctx, sess, f.State, f.Mode)
 	case "abort":
-		pipe.OnAbort(sess, f.Reason)
+		turns.abort(f.Reason)
 		return nil
 	case "mcp":
 		s.handleMCP(sess, f.Payload)
@@ -317,7 +345,11 @@ func decodeBinaryFrame(data []byte) []byte {
 }
 
 func randomID() string {
-	return time.Now().Format("20060102150405.000000000")
+	var id [16]byte
+	if _, err := rand.Read(id[:]); err != nil {
+		panic(err)
+	}
+	return hex.EncodeToString(id[:])
 }
 
 // 确保 Sender 接口对齐（WSServer 本身不用，connSender 才是真正的发送者）

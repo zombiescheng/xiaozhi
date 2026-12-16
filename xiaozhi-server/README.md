@@ -10,6 +10,14 @@
 | **M2** | 本地 ASR（独立 sherpa-onnx 服务，Go 通过 HTTP 调用） | ✅ 完成并测试 |
 | **M3** | 音乐点播（JS 音源服务 + music_play 工具 + 拉流代理）+ Vue3 管理台（含对话记录页） | ✅ 完成并测试 |
 
+## 首次登录与旧版本升级
+
+管理台和管理 API 使用 HTTP Basic 登录，账号为 `admin`。可在环境变量或 .env 设置 XIAOZHI_ADMIN_PASSWORD。留空时首次启动会生成随机密码，保存在工作目录的 data/admin-password，后续启动沿用。使用非本机网络时请通过 HTTPS 反向代理访问并保留 Host。设备 OTA、WebSocket、音乐拉流和健康检查沿用原协议，不使用管理员密码，需单独限制设备网络访问。
+
+升级前请在各供应商处轮换旧版本可能已提交或打包的密钥。请勿把密钥写入 configs 下的模板。管理台保存的 LLM、天气和 TTS 设置位于 data/overrides/ 下与模板同名的私有 YAML 文件，优先于模板和环境变量。此文件可能含明文密钥，请限制读取权限并单独备份。多个实例若使用同名模板，应使用不同的工作目录。
+
+Windows 真机启动脚本使用 configs/config.device.yaml。先重新编译 Go 服务，再在 .env 设置主渠道 XIAOZHI_RIGHTCODE_API_KEY、备用 XIAOZHI_LLM_API_KEY 和可选的 XIAOZHI_ZHIPU_API_KEY。主渠道尚未配置时仍能登录管理台，在「LLM 配置」中填入新密钥或删除不用的渠道。模拟自检使用独立的 config.test.yaml 和模拟历史文件。
+
 ## Vue3 管理台
 
 服务启动后访问 `http://<host>:8000/`（或 `/admin/`）。前端用 Vue3 + Vite 开发，
@@ -44,7 +52,7 @@ xiaozhi-server/
 │   └── config/                 # 配置加载
 ├── configs/
 │   ├── config.yaml             # 生产配置模板（改这里）
-│   ├── config.test.yaml        # 全 mock 自检配置（music_play 已启用）
+│   ├── config.test.yaml        # 全 mock 自检配置
 │   └── config.m2.yaml          # M2 联调配置（ASR 走 Python 服务）
 ├── python/sherpa_asr_server.py # M2 本地识别服务
 ├── music-source/               # M3：Node 音源 HTTP 服务（server.mjs）
@@ -138,8 +146,8 @@ python sherpa_asr_server.py
 音乐链路把"音源层"从播放器里剥离出来，Go 后台只认 search / url 两个标准接口，音源实现可替换。
 
 ```bash
-# ① 启动音源服务（8010，零依赖，只需 Node 18+）
-cd music-source && node server.mjs        # 或双击 xiaozhi-server\run-music.bat
+# ① 启动音源服务（8010，首次需安装依赖）
+cd music-source && npm ci && node server.mjs        # 或双击 xiaozhi-server\run-music.bat
 
 # ② config.yaml 配好 music 段
 #    source_url: http://127.0.0.1:8010
@@ -154,7 +162,7 @@ cd music-source && node server.mjs        # 或双击 xiaozhi-server\run-music.b
 模型用一句话播报「正在播放…」→ 设备从后台拉流播放。设备只访问局域网后台，不碰外网。
 
 **音源实现**：`music-source/server.mjs` 直接对接网易云官方接口（搜索 `api/search/get/web`、
-直链 `song/media/outer/url`），无第三方中转、无 npm 依赖。
+直链 `song/media/outer/url`），自定义音源依赖 inki-music-api。
 - 搜索后会并发探测前 5 首是否可播，把可播的排前面（版权受限原版会 302 到 /404，自动降级到同名可播版本）
 - 串行 + 退避重试，HTTP 请求走内部队列，避免被上游限流
 - 换源只需改 server.mjs 里的 `upstream()`，Go 后台零改动

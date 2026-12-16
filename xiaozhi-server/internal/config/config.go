@@ -161,7 +161,11 @@ func (c LLMChannel) EffectiveKey() string {
 		return c.APIKey
 	}
 	if c.APIKeyEnv != "" {
-		return os.Getenv(c.APIKeyEnv)
+		value := os.Getenv(c.APIKeyEnv)
+		if value == "configure-in-admin-panel" {
+			return ""
+		}
+		return value
 	}
 	return ""
 }
@@ -524,7 +528,7 @@ func UpdateLLMConfig(path string, cfg LLMConfig) error {
 	if err != nil {
 		return fmt.Errorf("序列化配置: %w", err)
 	}
-	if err := os.WriteFile(path, out, 0644); err != nil {
+	if err := writePrivate(path, out); err != nil {
 		return fmt.Errorf("写入配置 %s: %w", path, err)
 	}
 	return nil
@@ -552,6 +556,7 @@ func UpdateTTS(path, engine, voice string) error {
 	if ttsNode == nil {
 		return fmt.Errorf("配置 %s 缺少 capabilities.tts 段", path)
 	}
+	ttsNode.Style = 0 // Use block style for the Python launcher.
 	if engine != "" {
 		setScalar(ttsNode, "engine", engine)
 	}
@@ -562,7 +567,7 @@ func UpdateTTS(path, engine, voice string) error {
 	if err != nil {
 		return fmt.Errorf("序列化配置: %w", err)
 	}
-	if err := os.WriteFile(path, out, 0644); err != nil {
+	if err := writePrivate(path, out); err != nil {
 		return fmt.Errorf("写入配置 %s: %w", path, err)
 	}
 	return nil
@@ -656,5 +661,5 @@ func UpdateWeather(path string, w WeatherConfig) error {
 	if err != nil {
 		return fmt.Errorf("序列化配置: %w", err)
 	}
-	return os.WriteFile(path, out, 0644)
+	return writePrivate(path, out)
 }

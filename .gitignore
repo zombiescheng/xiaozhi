@@ -12,6 +12,10 @@ my-source.js
 # 后台「自定义源管理」上传的脚本与元数据（含 API Key，敏感，不入库）
 xiaozhi-server/music-source/data/
 
+# 管理密码及私有运行配置（也覆盖从仓库根目录启动的情况）
+**/data/admin-password
+**/data/overrides/
+
 # 运行时数据（对话记录、服务日志等）
 xiaozhi-server/data/
 xiaozhi-server/logs/

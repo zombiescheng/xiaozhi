@@ -46,7 +46,7 @@ func (d *DeviceRegistry) Register(sess *session.Context) {
 		info: DeviceInfo{
 			SessionID:   sess.SessionID,
 			DeviceID:    sess.DeviceID,
-			ClientID:    sess.SessionID,
+			ClientID:    sess.ClientID,
 			ConnectedAt: time.Now(),
 		},
 		sess:        sess,

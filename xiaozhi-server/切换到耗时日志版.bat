@@ -37,7 +37,7 @@ echo       完成（旧版备份为 server.exe.bak-prev）
 
 echo [3/3] 提示：请用你平时的启动方式重新启动服务。
 echo       - 单窗口模式：双击 start-services.bat
-echo       - 或手动运行 bin\server.exe -config configs\config.test.yaml
+echo       - 或手动运行 bin\server.exe -config configs\config.device.yaml
 echo.
 echo 重启后，管理台「运行日志」里每轮对话末尾会有一行绿色 [耗时] 本轮汇总。
 echo.

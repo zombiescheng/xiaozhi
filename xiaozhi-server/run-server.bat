@@ -26,9 +26,9 @@ if exist .env (
 ) else (
   echo [警告] 没有 .env 文件，LLM 会因缺少 api_key 启动失败
 )
-echo [服务] 配置: configs\config.test.yaml
+echo [服务] 配置: configs\config.device.yaml
 echo.
-bin\server.exe -config configs\config.test.yaml
+bin\server.exe -config configs\config.device.yaml
 echo.
 echo [服务] 已退出，退出码 = %errorlevel%
 echo       （若是端口冲突，请先运行 stop-services.bat）

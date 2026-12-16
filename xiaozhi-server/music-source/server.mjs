@@ -439,6 +439,10 @@ async function doLyric(id) {
 
 // ---- HTTP 路由 ----
 const server = http.createServer(async (req, res) => {
+  // Only the Go proxy calls this internal API. Reject direct browser writes.
+  if (req.headers.origin || req.headers['sec-fetch-site']) {
+    return sendJSON(res, 403, { error: 'use the authenticated admin API' })
+  }
   const url = new URL(req.url, `http://127.0.0.1:${PORT}`)
   try {
     if (url.pathname === '/healthz') {
@@ -518,7 +522,8 @@ const server = http.createServer(async (req, res) => {
   }
 })
 
-server.listen(PORT, '0.0.0.0', () => {
+const listenHost = process.env.MUSIC_SOURCE_LISTEN || '127.0.0.1'
+server.listen(PORT, listenHost, () => {
   const lx = LX_API_URL ? `外部音源已配置(${LX_SOURCE}) ${LX_API_URL}` : '外部音源未配置，仅网易云官方接口'
-  console.log(`[music-source] 监听 http://0.0.0.0:${PORT} 音源=${lx}`)
+  console.log(`[music-source] 监听 http://${listenHost}:${PORT} 音源=${lx}`)
 })

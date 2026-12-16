@@ -1,0 +1,76 @@
+# 真机配置。密钥从环境变量或 .env 读取，后台修改保存在 data/overrides/。
+
+server:
+    listen_addr: ":8000"
+    websocket_url: "ws://192.168.3.7:8000/xiaozhi/v1/"
+protocol:
+    ws_path: "/xiaozhi/v1/"
+    ota_path: "/xiaozhi/ota/"
+capabilities:
+    asr:
+        provider: sherpa-http
+        sample_rate: 16000
+        language: zh
+        url: "http://127.0.0.1:8001/transcribe"
+    llm:
+        primary: ch-mxoy129o2vzs
+        backup: default
+        channels:
+            - id: default
+              name: 自定义
+              provider: custom
+              protocol: openai
+              base_url: http://192.168.3.14:3000/v1
+              model: gpt-6-sol
+              api_key_env: XIAOZHI_LLM_API_KEY
+            - id: ch-mxoxsrbd8ufx
+              name: 智谱
+              provider: zhipu
+              protocol: openai
+              base_url: https://open.bigmodel.cn/api/paas/v4
+              model: glm-4-flash
+              api_key_env: XIAOZHI_ZHIPU_API_KEY
+            - id: ch-mxoy129o2vzs
+              name: RightCode
+              provider: custom
+              protocol: openai
+              base_url: https://api.site/v1
+              model: gpt-6.1-sol
+              api_key_env: XIAOZHI_RIGHTCODE_API_KEY
+    tts:
+        provider: http
+        # /tts/stream = NDJSON 逐帧流式（首音更短，Go 侧兼容全量/流式两种）；
+        # 需要旧全量行为时改回 /tts 即可。
+        url: "http://127.0.0.1:8002/tts/stream"
+        voice: zh-CN-XiaoxiaoNeural
+        # 当前 TTS 引擎/模型，可在后台「语音合成」页运行时切换；
+        # 取值 edge / local/pocket / local/matcha-zh。启动时读取。
+        # 本地引擎 Pocket 与 Matcha 均常注册，可随时互切，无需重启。
+        engine: local/pocket
+tools:
+    # 自检：报时可立刻验证；天气需配 weather.api_host + key 才会注册
+    enabled: ["music_play", "get_time", "get_weather"]
+session:
+    memory_turns: 10
+audio:
+    codec: noop
+history:
+    file: "data/history.test.jsonl"
+    max_records: 1000
+music:
+    source_url: "http://127.0.0.1:8010"
+    play_base_url: "" # 留空自动探测局域网 IP（设备拉流用，不能是 127.0.0.1）
+    quality: "128k"
+    cache_ttl_min: 30
+weather:
+    provider: qweather
+    api_host: my2k5rcqam.re.qweatherapi.com # 申请后填和风独立 API Host
+    api_key: "" # 密钥放 .env 的 QWEATHER_API_KEY，不入库
+    api_key_env: QWEATHER_API_KEY
+    auth: key
+    key_id: ""
+    developer_id: ""
+    project_id: ""
+    private_key: ""
+    default_city: 深圳
+    timezone: Asia/Shanghai

@@ -22,6 +22,7 @@ services:
       - "${HOST_PORT:-8000}:8000"
 
     environment:
+      XIAOZHI_ADMIN_PASSWORD: "${XIAOZHI_ADMIN_PASSWORD:-}"
       # 设备地址默认按请求来源自动推导（内外网自适应），无需填 SERVER_IP。
       # 特殊场景（反代 Host 不对）可关掉自动、填 SERVER_IP 作为固定地址。
       AUTO_ADDRESS: "${AUTO_ADDRESS:-true}"
@@ -46,6 +47,7 @@ services:
       # 模型、对话记录、日志挂到宿主机，重建容器不丢失
       - ./data/models:/app/models
       - ./data/history:/app/data
+      - ./data/music:/app/music-source/data
       - ./data/logs:/app/logs
 
     healthcheck:

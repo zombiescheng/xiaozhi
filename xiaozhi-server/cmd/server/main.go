@@ -42,7 +42,7 @@ func main() {
 	// 自带解析而非交给批处理，避免 LF/CRLF 与编码问题导致密钥静默丢失。
 	config.LoadDotEnv(".env")
 
-	cfg, err := config.Load(*cfgPath)
+	cfg, settingsPath, err := config.LoadRuntime(*cfgPath, "data/overrides")
 	if err != nil {
 		log.Fatalf("加载配置失败: %v", err)
 	}
@@ -187,10 +187,11 @@ func main() {
 	mux.HandleFunc("/api/stream/", music.StreamHandler(musicStore))
 
 	// 管理 API（真实运行时数据）
-	adminAPI := admin.New(caps, tools, devices, cfg, *cfgPath, "M1/M2").
+	adminAPI := admin.New(caps, tools, devices, cfg, settingsPath, "M1/M2").
 		SetHistory(histStore).SetMusic(musicClient, musicStore).SetMusicCalls(callStore).SetLogBuffer(logBuf).
 		SetWeather(weatherHolder, ipLocator, wcfg)
-	adminAPI.Register(mux)
+	management := http.NewServeMux()
+	adminAPI.Register(management)
 
 	// 健康检查
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
@@ -200,12 +201,14 @@ func main() {
 
 	// Vue3 管理台：嵌入二进制，访问 "/" 或 "/admin/" 都能打开。
 	// Handler 内部自行处理路径前缀与静态文件回退，无需 StripPrefix。
-	adminWeb := web.Handler()
-	mux.Handle("/admin/", adminWeb)
-	mux.Handle("/", adminWeb)
+	management.Handle("/", web.Handler())
+	password, err := admin.Password("data/admin-password")
+	if err != nil {
+		log.Fatalf("初始化管理台密码失败: %v", err)
+	}
+	log.Print("管理台账号 admin，密码来自 XIAOZHI_ADMIN_PASSWORD 或 data/admin-password")
+	mux.Handle("/", admin.Protect(password, management))
 
-	// CORS 中间件：允许本地演示页 / 配置台跨域调用。
-	// 家庭内网场景可接受；上公网时必须收紧为白名单 Origin。
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// 设备侧请求日志：OTA / WS 的每次访问都记录，便于排查设备是否报到、
 		// 是否用了错误的方法或路径（例如漏了末尾斜杠）。
@@ -213,13 +216,6 @@ func main() {
 			log.Printf("[http] %s %s device=%s client=%s ua=%s remote=%s",
 				r.Method, r.URL.Path, r.Header.Get("Device-Id"),
 				r.Header.Get("Client-Id"), r.Header.Get("User-Agent"), r.RemoteAddr)
-		}
-		w.Header().Set("Access-Control-Allow-Origin", "*")
-		w.Header().Set("Access-Control-Allow-Methods", "GET,POST,OPTIONS")
-		w.Header().Set("Access-Control-Allow-Headers", "Content-Type,Device-Id,Client-Id,Authorization")
-		if r.Method == http.MethodOptions {
-			w.WriteHeader(http.StatusNoContent)
-			return
 		}
 		mux.ServeHTTP(w, r)
 	})
@@ -271,11 +267,15 @@ func channelSpec(ch config.LLMChannel) capability.LLMChannelSpec {
 }
 
 // buildLLMRouter 按多渠道路由配置构造 LLM 路由实例。
-// 主用渠道缺失或初始化失败视为致命错误；备用渠道失败仅告警并降级为仅使用主用。
+// 缺少主渠道密钥时仍允许管理台初始化，备用渠道失败仅告警。
 func buildLLMRouter(ctx context.Context, cfg config.LLMConfig) (*capability.FailoverLLM, error) {
 	pc := cfg.PrimaryChannel()
 	if pc == nil {
 		return nil, fmt.Errorf("未配置主用渠道（请在 config.yaml 的 capabilities.llm 或管理台「LLM 配置」页配置）")
+	}
+	if !pc.IsMock() && pc.EffectiveKey() == "" {
+		log.Printf("主用渠道 %s 尚未配置密钥，请在管理台或 %s 配置后使用对话", pc.Name, pc.APIKeyEnv)
+		return capability.NewFailoverLLM(nil, nil, pc.Name, ""), nil
 	}
 	primary, err := capability.BuildLLM(ctx, channelSpec(*pc), "primary")
 	if err != nil {

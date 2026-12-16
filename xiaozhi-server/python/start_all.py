@@ -194,9 +194,9 @@ def main():
         "TTS_LISTEN": "127.0.0.1",
         "TTS_PORT": "8002",
     })
-    # 后台「语音合成」页切换的引擎写回 config.yaml 后，重启也要保持。
-    # 从 config.test.yaml 读 capabilities.tts.engine，覆盖 .env 里的旧 TTS_ENGINE。
-    cfg_engine = read_tts_engine(os.path.join(ROOT, "configs", "config.test.yaml"))
+    # 后台保存的引擎优先于真机模板。
+    cfg_engine = (read_tts_engine(os.path.join(ROOT, "data", "overrides", "config.device.yaml"))
+                  or read_tts_engine(os.path.join(ROOT, "configs", "config.device.yaml")))
     if cfg_engine:
         tts_env["TTS_ENGINE"] = cfg_engine
         emit("管理", f"[TTS] 从配置读取引擎: {cfg_engine}")
@@ -209,7 +209,7 @@ def main():
         ("音源", 8010, "/healthz", [node, "server.mjs"], os.path.join(ROOT, "music-source")),
         ("ASR", 8001, "/healthz", [py, os.path.join(ROOT, "python", "asr_supervisor.py")], ROOT),
         ("TTS", 8002, "/healthz", [py, os.path.join(ROOT, "python", "tts_http_server.py")], ROOT),
-        ("GO", 8000, "/api/admin/overview", [os.path.join(ROOT, "bin", "server.exe"), "-config", "configs/config.test.yaml"], ROOT),
+        ("GO", 8000, "/healthz", [os.path.join(ROOT, "bin", "server.exe"), "-config", "configs/config.device.yaml"], ROOT),
     ]
 
     # ---- 启动 ----

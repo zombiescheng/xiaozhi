@@ -55,8 +55,18 @@ type VADResult struct {
 // Check 把新到的 Opus 帧（可多帧）送去做 VAD，返回判停结果。
 // reset=true 时清空该 session 的 Python 侧状态（新一轮收音开始时调用）。
 func (v *VADHTTPClient) Check(ctx context.Context, sessionID string, opusFrames [][]byte, reset bool) (VADResult, error) {
+	return v.request(ctx, sessionID, opusFrames, reset, false)
+}
+
+func (v *VADHTTPClient) Release(ctx context.Context, id string) {
+	if _, err := v.request(ctx, id, nil, false, true); err != nil {
+		log.Printf("[vad] 释放会话失败: %v", err)
+	}
+}
+
+func (v *VADHTTPClient) request(ctx context.Context, sessionID string, opusFrames [][]byte, reset, release bool) (VADResult, error) {
 	var out VADResult
-	if len(opusFrames) == 0 && !reset {
+	if len(opusFrames) == 0 && !reset && !release {
 		return out, nil
 	}
 	encoded := make([]string, 0, len(opusFrames))
@@ -68,6 +78,7 @@ func (v *VADHTTPClient) Check(ctx context.Context, sessionID string, opusFrames 
 		"opus_frames": encoded,
 		"sample_rate": 16000,
 		"reset":       reset,
+		"release":     release,
 	}
 	body, err := json.Marshal(payload)
 	if err != nil {

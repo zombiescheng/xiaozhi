@@ -24,7 +24,7 @@ M2 本地语音识别服务（独立进程，供 Go 内核通过 HTTP 调用）�
   ASR_MODEL_FILE=<DIR>/model.int8.onnx  可选：显式指定模型文件
   ASR_TOKENS=<DIR>/tokens.txt           可选：显式指定词表
   ASR_LANGUAGE=zh                       识别语言（zh/en/ja/ko/yue/auto）
-  ASR_LISTEN=0.0.0.0
+  ASR_LISTEN=127.0.0.1
   ASR_PORT=8001
 
 模型下载：运行 python/download_model.py（Windows / NAS 均可一键下载解压）。
@@ -53,7 +53,7 @@ MODEL_DIR = os.getenv("ASR_MODEL_DIR", "./models/sensevoice")
 MODEL_FILE = os.getenv("ASR_MODEL_FILE", os.path.join(MODEL_DIR, "model.int8.onnx"))
 TOKENS = os.getenv("ASR_TOKENS", os.path.join(MODEL_DIR, "tokens.txt"))
 LANGUAGE = os.getenv("ASR_LANGUAGE", "zh")
-LISTEN = os.getenv("ASR_LISTEN", "0.0.0.0")
+LISTEN = os.getenv("ASR_LISTEN", "127.0.0.1")
 PORT = int(os.getenv("ASR_PORT", "8001"))
 
 # ---------- Opus 解码 ----------
@@ -288,7 +288,11 @@ class Handler(BaseHTTPRequestHandler):
                     # /vad：服务端端点检测（Silero VAD），按 session 维护跨帧状态
                     session_id = data.get("session", "default")
                     reset = bool(data.get("reset", False))
-                    result = vad_process(session_id, opus_frames, sample_rate, reset)
+                    if data.get("release"):
+                        _vad_mod.release_state(session_id)
+                        result = {"ok": True}
+                    else:
+                        result = vad_process(session_id, opus_frames, sample_rate, reset)
                 else:
                     if opus_frames:
                         # 新协议：逐帧解码（Opus 变长帧必须逐帧送解码器）

@@ -10,6 +10,7 @@ import (
 type Context struct {
 	mu sync.RWMutex
 
+	ClientID  string
 	DeviceID  string
 	SessionID string
 	CreatedAt time.Time

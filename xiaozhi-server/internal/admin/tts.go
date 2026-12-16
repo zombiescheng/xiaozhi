@@ -64,6 +64,8 @@ func (s *Server) ttsCall(method, path string, body any) (map[string]any, error) 
 // ttsInfo 返回可用引擎列表 + 当前状态。
 func (s *Server) ttsInfo(w http.ResponseWriter, r *http.Request) {
 	engines, err := s.ttsCall(http.MethodGet, "/engines", nil)
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	if err != nil {
 		writeJSON(w, map[string]any{
 			"ok": false, "error": err.Error(),

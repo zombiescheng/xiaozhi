@@ -11,6 +11,7 @@ RMS 又会受环境底噪影响。Silero VAD 是神经网络模型，对语音/�
 
 import os
 import time
+from collections import OrderedDict
 
 import numpy as np
 
@@ -71,20 +72,31 @@ class VADState:
         self.voice_frames = 0
 
 
-_states = {}  # session_id -> VADState
+# The ASR handler serializes these calls under NATIVE_LOCK. Reap stale
+# sessions as well, in case a process exit prevented the release request.
+_states = OrderedDict()
+_IDLE_SECONDS = 300
+_MAX_SESSIONS = 1024
+
+
+def release_state(session_id):
+    _states.pop(session_id, None)
 
 
 def get_state(session_id):
-    if session_id not in _states:
-        _states[session_id] = VADState()
-    return _states[session_id]
+    now = time.monotonic()
+    while _states and now - next(iter(_states.values()))[0] > _IDLE_SECONDS:
+        _states.popitem(last=False)
+    entry = _states.pop(session_id, None)
+    state = entry[1] if entry else VADState()
+    _states[session_id] = (now, state)
+    if len(_states) > _MAX_SESSIONS:
+        _states.popitem(last=False)
+    return state
 
 
 def reset_state(session_id):
-    if session_id in _states:
-        _states[session_id].reset()
-    else:
-        _states[session_id] = VADState()
+    get_state(session_id).reset()
 
 
 def is_vad(pcm_bytes, state: VADState, sample_rate=16000):

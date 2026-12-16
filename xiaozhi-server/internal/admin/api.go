@@ -216,6 +216,8 @@ func (s *Server) devicesInfo(w http.ResponseWriter, r *http.Request) {
 
 // configInfo 当前配置摘要，敏感字段脱敏，仅展示结构不泄露 key。
 func (s *Server) configInfo(w http.ResponseWriter, r *http.Request) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	writeJSON(w, map[string]any{
 		"server": map[string]any{
 			"listen_addr":   s.cfg.Server.ListenAddr,

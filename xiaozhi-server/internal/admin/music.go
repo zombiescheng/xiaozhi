@@ -109,12 +109,8 @@ func (s *Server) musicSourcesProxy(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
-	// 透传请求头（Content-Type 等）
-	for k, vals := range r.Header {
-		for _, v := range vals {
-			req.Header.Add(k, v)
-		}
-	}
+	// Keep Basic credentials, cookies and browser origin headers in the admin handler.
+	req.Header.Set("Content-Type", r.Header.Get("Content-Type"))
 	resp, err := (&http.Client{Timeout: 90 * time.Second}).Do(req)
 	if err != nil {
 		writeJSON(w, map[string]any{"ok": false, "error": "连接音源服务失败: " + err.Error()})
@@ -146,11 +142,8 @@ func (s *Server) musicSettingsProxy(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
-	for k, vals := range r.Header {
-		for _, v := range vals {
-			req.Header.Add(k, v)
-		}
-	}
+	// Keep Basic credentials, cookies and browser origin headers in the admin handler.
+	req.Header.Set("Content-Type", r.Header.Get("Content-Type"))
 	resp, err := (&http.Client{Timeout: 15 * time.Second}).Do(req)
 	if err != nil {
 		writeJSON(w, map[string]any{"ok": false, "error": "连接音源服务失败: " + err.Error()})

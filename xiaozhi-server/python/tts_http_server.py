@@ -32,7 +32,7 @@
   TTS_PITCH=+0Hz                  音调
   TTS_SAMPLE_RATE=16000           输出采样率（与设备端一致）
   TTS_FRAME_MS=60                 每帧时长（毫秒）
-  TTS_LISTEN=0.0.0.0
+  TTS_LISTEN=127.0.0.1
   TTS_PORT=8002
   TTS_ENGINE=edge|local            引擎选择，默认 edge
   TTS_LOCAL_MODEL_DIR=./models/matcha-zh   本地引擎模型目录
@@ -81,7 +81,7 @@ VOLUME = os.getenv("TTS_VOLUME", "+0%")
 PITCH = os.getenv("TTS_PITCH", "+0Hz")
 SAMPLE_RATE = int(os.getenv("TTS_SAMPLE_RATE", "16000"))
 FRAME_MS = int(os.getenv("TTS_FRAME_MS", "60"))
-LISTEN = os.getenv("TTS_LISTEN", "0.0.0.0")
+LISTEN = os.getenv("TTS_LISTEN", "127.0.0.1")
 PORT = int(os.getenv("TTS_PORT", "8002"))
 
 # 连接复用开关：默认开启。设 TTS_REUSE=0 可回退到「每句新建连接」的旧行为。

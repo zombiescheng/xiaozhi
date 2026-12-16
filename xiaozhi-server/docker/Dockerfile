@@ -27,6 +27,9 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
 
 # ---------- 阶段 2：Node 运行时（提供 node 二进制，glibc 与 debian 一致）----------
 FROM node:22-bookworm-slim AS nodebin
+WORKDIR /music
+COPY music-source/package.json music-source/package-lock.json ./
+RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund
 
 # ---------- 阶段 3：运行环境 ----------
 FROM python:3.11-slim-bookworm
@@ -57,13 +60,13 @@ COPY --from=gobuild /out/server /app/bin/server
 
 # 应用代码
 COPY python/ /app/python/
-COPY music-source/ /app/music-source/
-COPY configs/ /app/configs/
-COPY docker/config.docker.yaml /app/configs/config.docker.yaml
+COPY music-source/*.mjs music-source/package.json /app/music-source/
+COPY --from=nodebin /music/node_modules/ /app/music-source/node_modules/
+COPY docker/config.docker.yaml /app/docker/config.template.yaml
 COPY docker/supervisord.conf /app/docker/supervisord.conf
 COPY docker/entrypoint.sh /app/docker/entrypoint.sh
 RUN chmod +x /app/docker/entrypoint.sh \
-    && mkdir -p /app/data /app/logs /app/models
+    && mkdir -p /app/configs /app/data /app/logs /app/models
 
 # 只暴露设备/浏览器访问的端口；8001/8002/8010 仅在容器内 127.0.0.1
 EXPOSE 8000
