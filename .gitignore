@@ -16,6 +16,9 @@ xiaozhi-server/music-source/data/
 **/data/admin-password
 **/data/overrides/
 
+# 本地自检配置（可能填了真实模型/API Key，私有，不入库）
+xiaozhi-server/configs/config.test.yaml
+
 # 运行时数据（对话记录、服务日志等）
 xiaozhi-server/data/
 xiaozhi-server/logs/
