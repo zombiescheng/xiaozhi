@@ -1,18 +1,35 @@
 // 同源相对路径：开发时由 Vite proxy 转发到 :8000，生产时由 Go 二进制直接托管。
-async function get(path) {
-  const r = await fetch(path, { cache: 'no-store' })
+function redirectToLogin() {
+  if (location.pathname === '/login') return
+  const next = location.pathname + location.search + location.hash
+  location.assign('/login?next=' + encodeURIComponent(next))
+}
+
+async function request(path, options) {
+  const r = await fetch(path, {
+    cache: 'no-store',
+    credentials: 'same-origin',
+    ...options,
+  })
+  // 会话过期或被清除：跳到自定义登录页，而不是让浏览器弹 Basic 对话框。
+  if (r.status === 401) {
+    redirectToLogin()
+    throw new Error('未登录或会话已过期')
+  }
   if (!r.ok) throw new Error('HTTP ' + r.status)
   return r.json()
 }
 
+async function get(path) {
+  return request(path)
+}
+
 async function post(path, body) {
-  const r = await fetch(path, {
+  return request(path, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
   })
-  if (!r.ok) throw new Error('HTTP ' + r.status)
-  return r.json()
 }
 
 export const api = {

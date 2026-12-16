@@ -11,7 +11,7 @@
 
 ## 管理台登录和升级
 
-- 账号为 admin。可在 docker/.env 设置 XIAOZHI_ADMIN_PASSWORD，留空时首次启动生成随机密码，保存在宿主机 docker/data/history/admin-password。远程访问请使用 HTTPS 并保留原始 Host。
+- 浏览器打开管理台会进入 `/login` 登录页，账号为 admin，登录成功后使用签名 Cookie（12 小时有效）；管理 API 仍兼容 HTTP Basic，便于脚本调用。可在 docker/.env 设置 XIAOZHI_ADMIN_PASSWORD，留空时首次启动生成随机密码，保存在宿主机 docker/data/history/admin-password。远程访问请使用 HTTPS 并保留原始 Host。
 - 更新旧版本前先备份旧容器的 /app/configs/config.docker.yaml 和 /app/music-source/data。旧版若未挂载这些文件，直接重建会丢失它们。原配置可能包含旧密钥，请轮换后通过环境变量或管理台重新配置。旧音源可在首次启动前复制到 docker/data/music/，请妥善保护其中的私有脚本。
 - 新版每次启动从只读模板重新生成基础配置，并优先使用 data/history/overrides/config.docker.yaml 中已保存的管理台设置。该文件可能含明文密钥，请限制访问并备份。模型、对话、配置和音源随宿主机目录保留。
 - 镜像方式需要使用包含本次修改的镜像。仅更新 Compose 文件不会给旧镜像增加鉴权和配置持久化功能。

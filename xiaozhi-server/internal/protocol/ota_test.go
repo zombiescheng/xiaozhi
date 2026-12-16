@@ -24,6 +24,35 @@ func TestOTAHealthCheck(t *testing.T) {
 	}
 }
 
+// 设备配网手填的 OTA 地址可能不带尾斜杠：应直接 200 处理，不能 307 重定向。
+func TestOTANoTrailingSlash(t *testing.T) {
+	wantURL := "ws://192.168.1.100:8000/xiaozhi/v1/"
+	h := NewOTAHandler(wantURL, "/xiaozhi/ota/", "/xiaozhi/v1/", false)
+	mux := http.NewServeMux()
+	h.Register(mux)
+
+	body := `{"version":2,"board":"bread-compact-wifi"}`
+	for _, method := range []string{http.MethodGet, http.MethodPost} {
+		req := httptest.NewRequest(method, "/xiaozhi/ota", bytes.NewBufferString(body))
+		req.Header.Set("Device-Id", "ac:27:6e:a3:0b:7c")
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		if rec.Code != 200 {
+			t.Fatalf("%s /xiaozhi/ota 应直接返回 200, got %d", method, rec.Code)
+		}
+		if method == http.MethodPost {
+			var resp map[string]any
+			if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+				t.Fatalf("响应非 JSON: %s", rec.Body.String())
+			}
+			ws := resp["websocket"].(map[string]any)
+			if ws["url"] != wantURL {
+				t.Fatalf("websocket.url 错误: %v", ws["url"])
+			}
+		}
+	}
+}
+
 func TestOTAConfigDownlink(t *testing.T) {
 	wantURL := "ws://192.168.1.100:8000/xiaozhi/v1/"
 	h := NewOTAHandler(wantURL, "/xiaozhi/ota/", "/xiaozhi/v1/", false)

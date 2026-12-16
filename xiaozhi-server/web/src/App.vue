@@ -66,6 +66,14 @@ function onPopState() {
   }
 }
 
+async function logout() {
+  try {
+    await fetch('/api/admin/logout', { method: 'POST', credentials: 'same-origin' })
+  } finally {
+    location.assign('/login')
+  }
+}
+
 let timer = null
 onMounted(() => {
   window.addEventListener('popstate', onPopState)
@@ -107,9 +115,12 @@ onUnmounted(() => {
     <div class="main">
       <header class="top">
         <h1>{{ currentLabel }}</h1>
-        <div class="conn">
-          <span class="dot" :class="state.connected ? 'on' : 'err'"></span>
-          <span>{{ state.connected ? '服务在线 · 实时' : '服务未连接' }}</span>
+        <div class="top-right">
+          <div class="conn">
+            <span class="dot" :class="state.connected ? 'on' : 'err'"></span>
+            <span>{{ state.connected ? '服务在线 · 实时' : '服务未连接' }}</span>
+          </div>
+          <button class="logout" type="button" @click="logout">退出登录</button>
         </div>
       </header>
       <div class="content">

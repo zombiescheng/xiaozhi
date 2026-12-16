@@ -207,6 +207,12 @@ func main() {
 		log.Fatalf("初始化管理台密码失败: %v", err)
 	}
 	log.Print("管理台账号 admin，密码来自 XIAOZHI_ADMIN_PASSWORD 或 data/admin-password")
+	// 登录页与登录接口必须在鉴权之外：未登录时也能打开页面并提交密码。
+	// Cookie 会话由下面的 Protect 校验；Basic 认证仍兼容脚本和旧客户端。
+	mux.HandleFunc("/login", admin.LoginPage())
+	mux.HandleFunc("/api/admin/login", admin.LoginHandler(password))
+	mux.HandleFunc("/api/admin/logout", admin.LogoutHandler())
+	mux.HandleFunc("/api/admin/session", admin.SessionHandler(password))
 	mux.Handle("/", admin.Protect(password, management))
 
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

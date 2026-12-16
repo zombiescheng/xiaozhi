@@ -10,6 +10,7 @@ package advertise
 import (
 	"net"
 	"net/http"
+	"strconv"
 	"strings"
 )
 
@@ -40,11 +41,76 @@ func BaseFromRequest(r *http.Request) string {
 	}
 
 	// 用回原始带端口的 host（去掉可能的多余空格），保留端口供设备访问
-	fullHost := firstToken(r.Header.Get("X-Forwarded-Host"))
+	fullHost := strings.TrimSpace(firstToken(r.Header.Get("X-Forwarded-Host")))
 	if fullHost == "" {
 		fullHost = strings.TrimSpace(r.Host)
 	}
+
+	// Host 头不带端口时必须补回端口：ESP32 的 WS 握手只发 Host: 192.168.3.7
+	// （OTA 请求却带 :8000），照抄会导致下发的 play_url 落到 80 端口的其他服务上。
+	if !hasPort(fullHost) {
+		if isForwarded(r) {
+			// 反代：对外端口由 X-Forwarded-Port 决定，缺省走协议默认端口，不能拼内网监听端口
+			if p := firstToken(r.Header.Get("X-Forwarded-Port")); isPort(p) && p != defaultPort(scheme) {
+				fullHost = net.JoinHostPort(stripBracket(fullHost), p)
+			}
+		} else if p := localPort(r); p != "" && p != defaultPort(scheme) {
+			// 直连：用实际接受连接的本地端口补齐（即服务真正监听的端口）
+			fullHost = net.JoinHostPort(stripBracket(fullHost), p)
+		}
+	}
 	return scheme + "://" + fullHost
+}
+
+// isForwarded 判断请求是否来自反向代理。
+func isForwarded(r *http.Request) bool {
+	h := r.Header
+	return h.Get("X-Forwarded-Host") != "" || h.Get("X-Forwarded-Proto") != "" ||
+		h.Get("X-Forwarded-For") != "" || h.Get("X-Forwarded-Port") != ""
+}
+
+// localPort 返回本次连接实际落到本机的监听端口（net/http 注入 LocalAddrContextKey）。
+func localPort(r *http.Request) string {
+	addr, ok := r.Context().Value(http.LocalAddrContextKey).(net.Addr)
+	if !ok || addr == nil {
+		return ""
+	}
+	_, port, err := net.SplitHostPort(addr.String())
+	if err != nil || !isPort(port) {
+		return ""
+	}
+	return port
+}
+
+func defaultPort(scheme string) string {
+	if scheme == "https" {
+		return "443"
+	}
+	return "80"
+}
+
+func isPort(s string) bool {
+	if s == "" {
+		return false
+	}
+	n, err := strconv.Atoi(s)
+	return err == nil && n > 0 && n <= 65535
+}
+
+// hasPort 判断 host[:port] 是否已带端口（兼容 [IPv6]:port 与裸 IPv6）。
+func hasPort(host string) bool {
+	if strings.HasPrefix(host, "[") {
+		if i := strings.IndexByte(host, ']'); i >= 0 {
+			return strings.HasPrefix(host[i+1:], ":")
+		}
+		return false
+	}
+	return strings.Count(host, ":") == 1
+}
+
+// stripBracket 去掉 IPv6 字面量的方括号，供 net.JoinHostPort 重新拼接。
+func stripBracket(host string) string {
+	return strings.TrimSuffix(strings.TrimPrefix(host, "["), "]")
 }
 
 // WSURL 把对外基址转成 WebSocket URL，并拼上 wsPath。

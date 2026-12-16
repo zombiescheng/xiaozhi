@@ -12,7 +12,7 @@
 
 ## 首次登录与旧版本升级
 
-管理台和管理 API 使用 HTTP Basic 登录，账号为 `admin`。可在环境变量或 .env 设置 XIAOZHI_ADMIN_PASSWORD。留空时首次启动会生成随机密码，保存在工作目录的 data/admin-password，后续启动沿用。使用非本机网络时请通过 HTTPS 反向代理访问并保留 Host。设备 OTA、WebSocket、音乐拉流和健康检查沿用原协议，不使用管理员密码，需单独限制设备网络访问。
+浏览器打开管理台会进入 `/login` 登录页（账号固定为 `admin`），登录成功后下发 12 小时有效的签名 Cookie；右上角可退出登录。可在环境变量或 .env 设置 XIAOZHI_ADMIN_PASSWORD，留空时首次启动会生成随机密码，保存在工作目录的 data/admin-password，后续启动沿用。修改密码后旧会话立即失效。管理 API 同时兼容 HTTP Basic 认证，方便脚本调用；Cookie 会话的写操作要求同源 Origin。使用非本机网络时请通过 HTTPS 反向代理访问并保留 Host。设备 OTA、WebSocket、音乐拉流和健康检查沿用原协议，不使用管理员密码，需单独限制设备网络访问。
 
 升级前请在各供应商处轮换旧版本可能已提交或打包的密钥。请勿把密钥写入 configs 下的模板。管理台保存的 LLM、天气和 TTS 设置位于 data/overrides/ 下与模板同名的私有 YAML 文件，优先于模板和环境变量。此文件可能含明文密钥，请限制读取权限并单独备份。多个实例若使用同名模板，应使用不同的工作目录。
 

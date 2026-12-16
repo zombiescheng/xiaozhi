@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/local/xiaozhi-server/internal/advertise"
@@ -45,6 +46,12 @@ func (h *OTAHandler) urlFor(r *http.Request) string {
 
 func (h *OTAHandler) Register(mux *http.ServeMux) {
 	mux.HandleFunc(h.otaPath, h.handle)
+	// 兼容配网时手填不带尾斜杠的地址（如 http://IP:8000/xiaozhi/ota）。
+	// 否则 ServeMux 会 307 重定向到带斜杠路径，而 ESP32 OTA 客户端不跟随重定向，
+	// 设备会一直重复报到失败。
+	if trimmed := strings.TrimRight(h.otaPath, "/"); trimmed != "" && trimmed != h.otaPath {
+		mux.HandleFunc(trimmed, h.handle)
+	}
 }
 
 func (h *OTAHandler) handle(w http.ResponseWriter, r *http.Request) {
