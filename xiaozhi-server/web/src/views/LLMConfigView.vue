@@ -85,12 +85,14 @@ function setPrimary(ch) {
   if (backupId.value === ch.id) backupId.value = ''
   primaryId.value = ch.id
   result.value = null
+  scheduleAutoSave()
 }
 
 function toggleBackup(ch) {
   if (primaryId.value === ch.id) return
   backupId.value = backupId.value === ch.id ? '' : ch.id
   result.value = null
+  scheduleAutoSave()
 }
 
 function maskKey(v) {
@@ -199,17 +201,19 @@ function confirmEditor() {
   }
   editorOpen.value = false
   result.value = null
+  scheduleAutoSave()
 }
 
 function removeChannel(ch, idx) {
   if (!window.confirm(`确定删除渠道「${ch.name}」吗？`)) return
   channels.value.splice(idx, 1)
-  if (primaryId.value === ch.id) primaryId.value = ''
+  if (primaryId.value === ch.id) primaryId.value = channels.value[0]?.id || ''
   if (backupId.value === ch.id) backupId.value = ''
   delete rowResult[ch.id]
   delete rowTesting[ch.id]
   if (editorOpen.value) editorOpen.value = false
   result.value = null
+  scheduleAutoSave()
 }
 
 async function testEditor() {
@@ -257,6 +261,19 @@ async function testRow(ch) {
   }
 }
 
+// 自动保存：任何配置改动后延迟 200ms 合并写入，无需手动点保存。
+// 保存进行中又有新改动时排队等待，避免 load() 覆盖正在编辑的草稿。
+let autoSaveTimer = null
+function scheduleAutoSave() {
+  if (loading.value) return
+  if (autoSaveTimer) clearTimeout(autoSaveTimer)
+  autoSaveTimer = setTimeout(() => {
+    autoSaveTimer = null
+    if (saving.value) { scheduleAutoSave(); return }
+    save()
+  }, 200)
+}
+
 async function save() {
   result.value = null
   if (!channels.value.length) {
@@ -279,8 +296,7 @@ async function save() {
     })
     if (r.ok) {
       for (const k of Object.keys(rowResult)) delete rowResult[k]
-      await load()
-      result.value = { ok: true, text: r.message || '已保存并立即生效' }
+      await load() // 成功静默：load 内部已清 result，不再弹绿色成功提示
     } else {
       result.value = { ok: false, text: r.error || '保存失败' }
     }
@@ -298,7 +314,7 @@ onMounted(load)
   <div class="page">
     <!-- 主备槽位与运行状态 -->
     <div class="card panel">
-      <h2>LLM 多渠道路由 <span class="tag">主用必选 · 备用可选 · 保存后立即生效</span></h2>
+      <h2>LLM 多渠道路由 <span class="tag">主用必选 · 备用可选 · 修改后自动保存生效</span></h2>
 
       <div class="slots">
         <div class="slot primary">
@@ -434,7 +450,7 @@ onMounted(load)
             {{ editorBusy ? '测试中…' : '测试连接' }}
           </button>
           <button type="button" class="btn ghost" @click="editorOpen = false">取消</button>
-          <span class="hint-text">「添加到列表」只改草稿，点页面底部「保存并生效」才会写入配置并热切换</span>
+          <span class="hint-text">点「添加到列表 / 保存修改」后即自动写入配置并热切换，无需手动保存</span>
         </div>
 
         <div v-if="editError" class="result err"><b>✕</b> {{ editError }}</div>
@@ -500,21 +516,16 @@ onMounted(load)
         </div>
       </div>
 
-      <div class="actions save-bar">
-        <button type="button" class="btn primary" :disabled="saving || !dirty" @click="save">
-          {{ saving ? '保存中…' : dirty ? '保存并生效' : '已保存' }}
-        </button>
-        <span v-if="dirty" class="dirty-tip">● 有未保存的修改</span>
-        <button v-if="dirty && !saving" type="button" class="btn ghost" @click="load">放弃修改</button>
-      </div>
+      <div v-if="saving" class="result saving-tip"><b>●</b> 正在自动保存…</div>
 
-      <div v-if="result" class="result" :class="result.ok ? 'ok' : 'err'">
-        <b>{{ result.ok ? '✓' : '✕' }}</b> {{ result.text }}
+      <div v-if="result && !result.ok" class="result err">
+        <b>✕</b> {{ result.text }}
       </div>
 
       <div class="note">
         <b>说明：</b>渠道配置与 Key 保存在本地 <code>config.yaml</code> 的 <code>capabilities.llm</code> 下，管理台只显示脱敏值。
-        「测试连接」会用当前表单参数真实请求一次，不会改动运行中的配置。保存后路由立即热替换，下一轮对话即生效，无需重启。
+        任何修改（新增 / 编辑 / 删除渠道、切换主备）都会自动保存并热替换路由，下一轮对话即生效，无需重启。
+        「测试连接」会用当前表单参数真实请求一次，不会改动运行中的配置。
       </div>
     </div>
   </div>
@@ -630,8 +641,6 @@ onMounted(load)
 }
 .result.ok { background: #e7f8f1; color: #0b7a55; border: 1px solid #bcebd8; }
 .result.err { background: #fef2f2; color: #b91c1c; border: 1px solid #fecaca; }
+.result.saving-tip { background: #eef2f7; color: #475569; border: 1px solid #dbe3ee; }
 .result b { margin-right: 5px; }
-
-.save-bar { border-top: 1px solid #f1f3f7; padding-top: 15px; margin-top: 16px; }
-.dirty-tip { font-size: 12px; color: var(--warn); font-weight: 600; }
 </style>

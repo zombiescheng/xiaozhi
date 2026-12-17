@@ -174,6 +174,28 @@ func (t *connectionTurns) stop(parent context.Context) {
 	}()
 }
 
+// chat 处理调试文字帧：与 stop 一样管理上一轮的等待/取消，
+// 区别是不经过听音状态机，直接把文字注入 RunText。
+func (t *connectionTurns) chat(parent context.Context, text string) {
+	// 上一轮仍在跑时先取消并等它收尾，避免两轮对话并发写同一会话。
+	if t.done != nil {
+		t.cancel()
+		<-t.done
+		t.done, t.cancel = nil, nil
+	}
+	ctx, cancel := context.WithCancel(parent)
+	done := make(chan struct{})
+	t.cancel, t.done = cancel, done
+	t.sess.SetState(session.StateThinking)
+	go func() {
+		defer close(done)
+		defer cancel()
+		if err := t.pipe.RunText(ctx, t.sess, text); err != nil && ctx.Err() == nil {
+			log.Printf("[ws] 文字对话处理失败 session=%s: %v", t.sess.SessionID, err)
+		}
+	}()
+}
+
 func (t *connectionTurns) abort(reason string) {
 	if t.cancel != nil {
 		t.cancel()
@@ -208,6 +230,11 @@ func (s *WSServer) handleText(ctx context.Context, turns *connectionTurns, sende
 			return nil
 		}
 		return turns.pipe.OnListen(ctx, sess, f.State, f.Mode)
+	case "text":
+		// 调试文字帧：把 f.Text 当作用户说的话，跳过 ASR 直接走 LLM→TTS。
+		// 与真机 listen:stop 共用同一套打断/串行化，保证行为一致。
+		turns.chat(ctx, f.Text)
+		return nil
 	case "abort":
 		turns.abort(f.Reason)
 		return nil

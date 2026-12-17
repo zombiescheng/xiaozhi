@@ -417,8 +417,20 @@ func (p *Pipeline) OnAbort(sess *session.Context, reason string) {
 	sess.SetState(session.StateIdle)
 }
 
-// Run 一轮完整对话：ASR → LLM → TTS。
+// Run 一轮完整对话：ASR → LLM → TTS。真实设备路径，上行 Opus 音频经 ASR 识别。
 func (p *Pipeline) Run(parent context.Context, sess *session.Context, audioIn []byte) error {
+	return p.run(parent, sess, audioIn, "")
+}
+
+// RunText 调试文字对话：跳过解码与 ASR，把 text 当作用户这句话直接注入。
+// 从字幕下发、历史记录、LLM、工具调用到 TTS，后续流程与 Run 完全一致。
+// 供管理台「文字调试台」通过 WS text 帧调用，方便不开设备/不录音地调试后台。
+func (p *Pipeline) RunText(parent context.Context, sess *session.Context, text string) error {
+	return p.run(parent, sess, nil, text)
+}
+
+// run 是 Run / RunText 的共用实现。injectedText 非空表示文字直入（跳过 ASR）。
+func (p *Pipeline) run(parent context.Context, sess *session.Context, audioIn []byte, injectedText string) error {
 	// M3: 本轮对话记录——无论正常完成还是中途被打断，都写入一条记录。
 	start := time.Now()
 	var userText string
@@ -426,9 +438,15 @@ func (p *Pipeline) Run(parent context.Context, sess *session.Context, audioIn []
 	var toolCalls []history.ToolCallRecord
 	var speakerID string
 
-	asr, err := p.asr()
-	if err != nil {
-		return err
+	// 文字直入模式不需要 ASR；但仍需 LLM / TTS 走完同一条链路。
+	// asr 在音频分支里按需获取，避免调试环境没选 ASR 时也报错。
+	var asr capability.ASR
+	if injectedText == "" {
+		var err error
+		asr, err = p.asr()
+		if err != nil {
+			return err
+		}
 	}
 	llm, err := p.llm()
 	if err != nil {
@@ -505,37 +523,51 @@ func (p *Pipeline) Run(parent context.Context, sess *session.Context, audioIn []
 		p.enterListening(parent, sess, mode, "（本轮提前结束，恢复收音）")
 	}()
 
-	// 1. ASR：上行 Opus → PCM → 文字（codec 为 noop 时透传）
-	t := time.Now()
-	pcm, err := p.codec.DecodeToPCM(ctx, audioIn)
-	if err != nil {
-		return fmt.Errorf("音频解码: %w", err)
-	}
-	tm.setDecode(time.Since(t))
+	// 1. 得到用户这句话：音频路径经解码 + ASR；文字直入路径直接采用注入文本。
+	var text string
+	var t time.Time // 分阶段计时用，文字直入时保持零值不影响后续
+	if injectedText != "" {
+		text = strings.TrimSpace(injectedText)
+		tm.setASR(0)
+		tm.stage("输入", "文字直入（跳过解码/ASR）")
+	} else {
+		// ASR：上行 Opus → PCM → 文字（codec 为 noop 时透传）
+		t = time.Now()
+		pcm, err := p.codec.DecodeToPCM(ctx, audioIn)
+		if err != nil {
+			return fmt.Errorf("音频解码: %w", err)
+		}
+		tm.setDecode(time.Since(t))
 
-	t = time.Now()
-	text, err := asr.Transcribe(ctx, pcm, 16000)
-	if err != nil {
-		return fmt.Errorf("语音识别: %w", err)
+		t = time.Now()
+		text, err = asr.Transcribe(ctx, pcm, 16000)
+		if err != nil {
+			return fmt.Errorf("语音识别: %w", err)
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		tm.setASR(time.Since(t))
+		tm.stage("ASR", fmt.Sprintf("解码 %dms 识别 %dms：%q", tm.decodeMS, tm.asrMS, text))
+		// 回声/底噪的 ASR 结果常是「。」「，」这类纯标点。即使漏过 VAD 门控，
+		// 也不能让它触发 LLM→TTS，否则设备就“自己跟自己说话”。
+		if text == "" || !hasSpeakable(text) {
+			tm.setFlag("识别为空")
+			log.Printf("[pipeline] 会话 %s 识别为空/纯标点(%q)，跳过", sess.SessionID, text)
+			return nil
+		}
+		// 回声二次过滤：设备 aec:false，尾音偶尔能越过 VAD 峰值门槛，识别出来就是
+		// 我们刚说过的话的残片。命中就丢弃（不显示字幕、不进 LLM/TTS），
+		// 避免“自己跟自己说话”。
+		if p.looksLikeEcho(sess, text) {
+			tm.setFlag("判为回声")
+			log.Printf("[pipeline] 会话 %s 判为回声（与上一句回复高度重合），丢弃：%s", sess.SessionID, text)
+			return nil
+		}
 	}
-	if ctx.Err() != nil {
-		return ctx.Err()
-	}
-	tm.setASR(time.Since(t))
-	tm.stage("ASR", fmt.Sprintf("解码 %dms 识别 %dms：%q", tm.decodeMS, tm.asrMS, text))
-	// 回声/底噪的 ASR 结果常是「。」「，」这类纯标点。即使漏过 VAD 门控，
-	// 也不能让它触发 LLM→TTS，否则设备就“自己跟自己说话”。
-	if text == "" || !hasSpeakable(text) {
-		tm.setFlag("识别为空")
-		log.Printf("[pipeline] 会话 %s 识别为空/纯标点(%q)，跳过", sess.SessionID, text)
-		return nil
-	}
-	// 回声二次过滤：设备 aec:false，尾音偶尔能越过 VAD 峰值门槛，识别出来就是
-	// 我们刚说过的话的残片。命中就丢弃（不显示字幕、不进 LLM/TTS），
-	// 避免“自己跟自己说话”。
-	if p.looksLikeEcho(sess, text) {
-		tm.setFlag("判为回声")
-		log.Printf("[pipeline] 会话 %s 判为回声（与上一句回复高度重合），丢弃：%s", sess.SessionID, text)
+	if text == "" {
+		tm.setFlag("输入为空")
+		log.Printf("[pipeline] 会话 %s 文字为空，跳过", sess.SessionID)
 		return nil
 	}
 	log.Printf("[pipeline] 会话 %s STT: %s", sess.SessionID, text)

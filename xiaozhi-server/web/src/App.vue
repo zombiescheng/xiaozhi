@@ -15,6 +15,7 @@ import TTSView from './views/TTSView.vue'
 import ConfigView from './views/ConfigView.vue'
 import DiagView from './views/DiagView.vue'
 import LogsView from './views/LogsView.vue'
+import TextChatView from './views/TextChatView.vue'
 
 const nav = [
   { key: 'overview', label: '总览', icon: '◫', comp: OverviewView },
@@ -30,6 +31,7 @@ const nav = [
   { key: 'tts', label: '语音合成', icon: '◖', comp: TTSView },
   { key: 'config', label: '系统配置', icon: '⚙', comp: ConfigView },
   { key: 'diag', label: '链路诊断', icon: '◎', comp: DiagView },
+  { key: 'textchat', label: '文字调试台', icon: '⌨', comp: TextChatView },
   { key: 'logs', label: '运行日志', icon: '▤', comp: LogsView },
 ]
 

@@ -107,6 +107,42 @@ func TestPipelineFullChain(t *testing.T) {
 	}
 }
 
+// 文字调试台核心：RunText 跳过 ASR，直接把注入文字当作用户这句话。
+// mock ASR 固定返回「播放稻香」，因此 STT 帧必须是注入文本才说明真的绕过了 ASR。
+func TestPipelineRunTextSkipsASR(t *testing.T) {
+	p, sender := newTestPipeline(t, "")
+	sess := session.NewContext("dev", "s-text")
+
+	const injected = "今天天气怎么样"
+	if err := p.RunText(context.Background(), sess, injected); err != nil {
+		t.Fatal(err)
+	}
+
+	// STT 字幕必须是注入文字，而不是 mock ASR 的「播放稻香」
+	sender.mu.Lock()
+	var sttText string
+	for _, f := range sender.texts {
+		if f["type"] == "stt" {
+			sttText, _ = f["text"].(string)
+		}
+	}
+	sender.mu.Unlock()
+	if sttText != injected {
+		t.Fatalf("STT 文本=%q, want 注入文字 %q（说明 ASR 未被跳过）", sttText, injected)
+	}
+
+	// 后续 LLM→TTS 链路仍要完整产出
+	if !sender.hasFrameType("tts") {
+		t.Fatal("文字直入未触发 TTS 帧")
+	}
+	if len(sender.audios) == 0 {
+		t.Fatal("文字直入未产出音频帧")
+	}
+	if sess.GetState() != session.StateIdle {
+		t.Fatalf("文字对话结束后应回到 idle, got %v", sess.GetState())
+	}
+}
+
 func TestPipelineAbortCancelsRun(t *testing.T) {
 	p, _ := newTestPipeline(t, "")
 	sess := session.NewContext("dev", "s2")
