@@ -71,6 +71,18 @@ type Config struct {
 	History      HistoryConfig    `yaml:"history"`
 	Music        MusicConfig      `yaml:"music"`
 	Weather      WeatherConfig    `yaml:"weather"`
+	News         NewsConfig       `yaml:"news"`
+}
+
+// NewsConfig 新闻数据源配置。当前实现 chinanews（RSS，无需密钥）；
+// APIKey/APIKeyEnv 为未来的付费聚合源预留，RSS 源忽略。
+type NewsConfig struct {
+	Provider     string   `yaml:"provider"`      // chinanews
+	Categories   []string `yaml:"categories"`    // 启用的分类；空=全部内置分类
+	CacheMinutes int      `yaml:"cache_minutes"` // RSS 缓存分钟数，默认 10
+	MaxItems     int      `yaml:"max_items"`     // 单次最多返回条数，默认 8
+	APIKey       string   `yaml:"api_key"`       // 付费源密钥（预留；脱敏存储）
+	APIKeyEnv    string   `yaml:"api_key_env"`   // 付费源密钥环境变量名（预留）
 }
 
 // WeatherConfig 天气数据源配置（M4，可插拔 provider）。
@@ -657,6 +669,50 @@ func UpdateWeather(path string, w WeatherConfig) error {
 		}
 		setScalar(weatherNode, f.key, f.val)
 	}
+	out, err := yaml.Marshal(&doc)
+	if err != nil {
+		return fmt.Errorf("序列化配置: %w", err)
+	}
+	return writePrivate(path, out)
+}
+
+// UpdateNews 只更新配置文件中 news 段的字段，保留其它内容与注释。
+// categories 是数组、cache_minutes / max_items 是整数，用 setNode 写对应类型节点。
+func UpdateNews(path string, n NewsConfig) error {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return fmt.Errorf("读取配置 %s: %w", path, err)
+	}
+	var doc yaml.Node
+	if err := yaml.Unmarshal(b, &doc); err != nil {
+		return fmt.Errorf("解析配置 %s: %w", path, err)
+	}
+	if len(doc.Content) == 0 {
+		return fmt.Errorf("配置 %s 为空", path)
+	}
+	root := doc.Content[0]
+	newsNode := mapChild(root, "news")
+	if newsNode == nil {
+		newsNode = &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
+		root.Content = append(root.Content,
+			&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "news"}, newsNode)
+	}
+	setScalar(newsNode, "provider", n.Provider)
+	// api_key 留空 = 沿用旧值；api_key_env 总是写（非敏感）
+	if strings.TrimSpace(n.APIKey) != "" {
+		setScalar(newsNode, "api_key", n.APIKey)
+	}
+	setScalar(newsNode, "api_key_env", n.APIKeyEnv)
+	// categories 数组：空切片写成 []，避免残留旧分类
+	cats := &yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq"}
+	for _, c := range n.Categories {
+		cats.Content = append(cats.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: c})
+	}
+	setNode(newsNode, "categories", cats)
+	setNode(newsNode, "cache_minutes", &yaml.Node{
+		Kind: yaml.ScalarNode, Tag: "!!int", Value: fmt.Sprintf("%d", n.CacheMinutes)})
+	setNode(newsNode, "max_items", &yaml.Node{
+		Kind: yaml.ScalarNode, Tag: "!!int", Value: fmt.Sprintf("%d", n.MaxItems)})
 	out, err := yaml.Marshal(&doc)
 	if err != nil {
 		return fmt.Errorf("序列化配置: %w", err)

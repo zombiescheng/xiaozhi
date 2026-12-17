@@ -21,6 +21,7 @@ import (
 	"github.com/local/xiaozhi-server/internal/history"
 	"github.com/local/xiaozhi-server/internal/music"
 	"github.com/local/xiaozhi-server/internal/musiccall"
+	"github.com/local/xiaozhi-server/internal/news"
 	"github.com/local/xiaozhi-server/internal/pipeline"
 	"github.com/local/xiaozhi-server/internal/protocol"
 	"github.com/local/xiaozhi-server/internal/tool"
@@ -119,6 +120,20 @@ func main() {
 	}
 	weatherHolder := tool.NewProviderHolder(weatherProvider)
 	ipLocator := weather.NewIPLocator(cfg.Weather.DefaultCity)
+
+	// 新闻 provider（中新网 RSS，无需密钥）。构造失败不致命，
+	// 工具始终注册、由 Execute 返回友好提示，避免启动顺序问题。
+	var newsProvider news.NewsProvider
+	if np, e := news.New(news.Config{
+		Provider: cfg.News.Provider, Categories: cfg.News.Categories,
+		CacheMinutes: cfg.News.CacheMinutes, MaxItems: cfg.News.MaxItems,
+	}); e == nil {
+		newsProvider = np
+	} else {
+		log.Printf("新闻 provider 未就绪（%v）；get_news 将返回未配置提示", e)
+	}
+	newsHolder := tool.NewNewsHolder(newsProvider)
+
 	for _, name := range cfg.Tools.Enabled {
 		switch name {
 		case "music_play":
@@ -129,6 +144,8 @@ func main() {
 			// 始终注册：provider 未就绪时工具内部返回友好提示，后台配好后
 			// holder.Swap 立即生效，无需重启（否则先启动后配置会导致工具永远缺席）。
 			_ = tools.Register(tool.NewWeatherToolAlways(weatherHolder, ipLocator))
+		case "get_news":
+			_ = tools.Register(tool.NewNewsTool(newsHolder))
 		default:
 			log.Printf("未知工具 %s，已跳过", name)
 		}
@@ -189,7 +206,8 @@ func main() {
 	// 管理 API（真实运行时数据）
 	adminAPI := admin.New(caps, tools, devices, cfg, settingsPath, "M1/M2").
 		SetHistory(histStore).SetMusic(musicClient, musicStore).SetMusicCalls(callStore).SetLogBuffer(logBuf).
-		SetWeather(weatherHolder, ipLocator, wcfg)
+		SetWeather(weatherHolder, ipLocator, wcfg).
+		SetNews(newsHolder, cfg.News)
 	management := http.NewServeMux()
 	adminAPI.Register(management)
 

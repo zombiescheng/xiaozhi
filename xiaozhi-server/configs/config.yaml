@@ -43,8 +43,8 @@ capabilities:
     url: "http://127.0.0.1:8002/tts"
 
 tools:
-  # M4: get_time 报时（本地零依赖）；get_weather 天气（需配置下方 weather 段）
-  enabled: ["music_play", "get_time", "get_weather"]
+  # get_time 报时（本地零依赖）；get_weather 天气（需 weather 段）；get_news 新闻（RSS，无需密钥）
+  enabled: ["music_play", "get_time", "get_weather", "get_news"]
 
 session:
   memory_turns: 10
@@ -82,3 +82,12 @@ weather:
   private_key: ""
   default_city: "北京"      # IP 定位失败时的兜底城市
   timezone: "Asia/Shanghai" # 报时工具时区
+
+# 新闻数据源（中新网 RSS，无需密钥，开箱即用）
+news:
+  provider: chinanews
+  # 启用的分类：china时政/world国际/finance财经/society社会/sports体育/health健康
+  # 留空 = 全部启用
+  categories: []
+  cache_minutes: 10         # RSS 缓存分钟数，避免频繁请求官方源
+  max_items: 8              # 单次最多返回条数

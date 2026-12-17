@@ -48,8 +48,8 @@ capabilities:
         # 本地引擎 Pocket 与 Matcha 均常注册，可随时互切，无需重启。
         engine: local/pocket
 tools:
-    # 自检：报时可立刻验证；天气需配 weather.api_host + key 才会注册
-    enabled: ["music_play", "get_time", "get_weather"]
+    # get_time 报时；get_weather 天气（需 weather 段）；get_news 新闻（RSS，无需密钥）
+    enabled: ["music_play", "get_time", "get_weather", "get_news"]
 session:
     memory_turns: 10
 audio:
@@ -74,3 +74,9 @@ weather:
     private_key: ""
     default_city: 深圳
     timezone: Asia/Shanghai
+# 新闻数据源（中新网 RSS，无需密钥）
+news:
+    provider: chinanews
+    categories: []
+    cache_minutes: 10
+    max_items: 8

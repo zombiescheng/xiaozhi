@@ -11,6 +11,7 @@ import PerformanceView from './views/PerformanceView.vue'
 import LLMLogsView from './views/LLMLogsView.vue'
 import MusicHubView from './views/MusicHubView.vue'
 import WeatherView from './views/WeatherView.vue'
+import NewsView from './views/NewsView.vue'
 import TTSView from './views/TTSView.vue'
 import ConfigView from './views/ConfigView.vue'
 import DiagView from './views/DiagView.vue'
@@ -28,6 +29,7 @@ const nav = [
   { key: 'llmlogs', label: 'LLM 调用日志', icon: '⌁', comp: LLMLogsView },
   { key: 'music', label: '音源与音乐', icon: '♫', comp: MusicHubView },
   { key: 'weather', label: '天气与报时', icon: '☼', comp: WeatherView },
+  { key: 'news', label: '新闻资讯', icon: '▤', comp: NewsView },
   { key: 'tts', label: '语音合成', icon: '◖', comp: TTSView },
   { key: 'config', label: '系统配置', icon: '⚙', comp: ConfigView },
   { key: 'diag', label: '链路诊断', icon: '◎', comp: DiagView },

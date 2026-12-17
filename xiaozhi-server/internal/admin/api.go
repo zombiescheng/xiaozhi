@@ -34,6 +34,8 @@ type Server struct {
 	weatherHolder  *tool.ProviderHolder // M4: 天气 provider（可热替换）
 	weatherLocator *weather.IPLocator   // M4: IP 定位器
 	weatherCfg     weather.Config       // M4: 当前天气配置（含真实密钥）
+	newsHolder     *tool.NewsHolder     // 新闻 provider（可热替换）
+	newsCfg        config.NewsConfig    // 当前新闻配置
 	mu             sync.RWMutex         // 保护热更新时对 cfg 的读写
 	startedAt      time.Time
 	phase          string
@@ -90,6 +92,8 @@ func (s *Server) Register(mux *http.ServeMux) {
 	mux.HandleFunc("/api/admin/llm/logs/clear", s.llmLogsClear)
 	mux.HandleFunc("/api/admin/weather", s.weather)
 	mux.HandleFunc("/api/admin/weather/test", s.weatherTest)
+	mux.HandleFunc("/api/admin/news", s.news)
+	mux.HandleFunc("/api/admin/news/test", s.newsTest)
 	mux.HandleFunc("/api/admin/tts", s.ttsInfo)
 	mux.HandleFunc("/api/admin/tts/activate", s.ttsActivate)
 	mux.HandleFunc("/api/admin/tts/preview", s.ttsPreview)
