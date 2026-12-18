@@ -14,6 +14,7 @@ type musicTool struct {
 	client     *music.Client
 	store      *music.Store
 	playPrefix string // 下发给设备的 play_url 前缀，如 http://192.168.1.100:8000
+	resolver   func(ownerID string) (*music.Client, string) // 多租户：按账号取专属音源 client 与前缀
 }
 
 // NewMusicTool 构造音乐工具。
@@ -21,6 +22,13 @@ type musicTool struct {
 func NewMusicTool(client *music.Client, store *music.Store, playPrefix string) Tool {
 	playPrefix = strings.TrimRight(playPrefix, "/")
 	return &musicTool{client: client, store: store, playPrefix: playPrefix}
+}
+
+// NewMusicToolTenant 构造租户感知音乐工具：按会话归属账号取专属音源 client 与播放基址。
+func NewMusicToolTenant(client *music.Client, store *music.Store, playPrefix string,
+	resolver func(ownerID string) (*music.Client, string)) Tool {
+	playPrefix = strings.TrimRight(playPrefix, "/")
+	return &musicTool{client: client, store: store, playPrefix: playPrefix, resolver: resolver}
 }
 
 func (t *musicTool) Name() string { return "music_play" }
@@ -46,8 +54,15 @@ func (t *musicTool) Execute(ctx context.Context, args map[string]any, sess *sess
 		}, nil
 	}
 
+	client, prefix := t.client, t.playPrefix
+	if t.resolver != nil && sess != nil {
+		if c, p := t.resolver(sess.GetOwner()); c != nil {
+			client, prefix = c, strings.TrimRight(p, "/")
+		}
+	}
+
 	// 1. 搜索（platform 留空 → 音源服务使用后台配置的默认平台）
-	songs, err := t.client.Search(ctx, kw, "")
+	songs, err := client.Search(ctx, kw, "")
 	if err != nil {
 		return Result{
 			Content: "搜索音乐失败：" + err.Error(), IsError: true,
@@ -72,7 +87,7 @@ func (t *musicTool) Execute(ctx context.Context, args map[string]any, sess *sess
 			break
 		}
 		tried++
-		u, meta, e := t.client.ResolveURL(ctx, s.ID, "", music.ResolveOptions{
+		u, meta, e := client.ResolveURL(ctx, s.ID, "", music.ResolveOptions{
 			Platform: s.Platform, InfoKey: s.InfoKey,
 		})
 		if e == nil && u != "" {
@@ -98,8 +113,7 @@ func (t *musicTool) Execute(ctx context.Context, args map[string]any, sess *sess
 
 	// 3. 缓存直链，生产后台代理地址
 	// 基址优先用本 WS 连接推导出的对外地址（内外网自适应），
-	// 未启用自动推导时回退到配置的固定前缀。
-	prefix := t.playPrefix
+	// 未启用自动推导时回退到该账号配置的固定前缀。
 	if sess != nil {
 		if base := sess.GetAdvertisedBase(); base != "" {
 			prefix = strings.TrimRight(base, "/")

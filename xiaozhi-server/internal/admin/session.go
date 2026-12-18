@@ -7,6 +7,7 @@ import (
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"net"
 	"net/http"
 	"net/url"
@@ -14,10 +15,11 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/local/xiaozhi-server/internal/user"
 )
 
 const (
-	// 会话只存签名 Cookie，不在服务端保存状态；改密码后旧会话自动失效。
 	sessionCookie = "xiaozhi_admin"
 	sessionTTL    = 12 * time.Hour
 	maxFailures   = 5
@@ -92,7 +94,6 @@ func noteLoginFailure(r *http.Request) {
 		loginFailures.byIP[key] = rec
 	}
 	rec.count++
-	// 简单上限，避免长期运行后 map 无限增长
 	if len(loginFailures.byIP) > 512 {
 		for ip, old := range loginFailures.byIP {
 			if now.After(old.resetAt) {
@@ -108,55 +109,69 @@ func clearLoginFailures(r *http.Request) {
 	delete(loginFailures.byIP, clientKey(r))
 }
 
-func sessionKey(password string) []byte {
-	sum := sha256.Sum256([]byte(password))
+// sessionKey 用账号当前密码散列派生签名密钥：改密后旧令牌自动失效。
+func sessionKey(passwordHash string) []byte {
+	sum := sha256.Sum256([]byte("xiaozhi-session:" + passwordHash))
 	return sum[:]
 }
 
-// newSessionToken 生成 exp.nonce.signature 形式的签名令牌；密钥来自管理密码。
-func newSessionToken(password string) (string, error) {
+// newSessionToken 生成 exp.nonce.userID.signature 形式的签名令牌。
+func newSessionToken(users *user.Manager, userID string) (string, error) {
+	hash, ok := users.PasswordHash(userID)
+	if !ok {
+		return "", fmt.Errorf("账号不存在")
+	}
 	var nonce [18]byte
 	if _, err := rand.Read(nonce[:]); err != nil {
 		return "", err
 	}
 	exp := strconv.FormatInt(time.Now().Add(sessionTTL).Unix(), 10)
 	n := base64.RawURLEncoding.EncodeToString(nonce[:])
-	message := exp + "." + n
-	mac := hmac.New(sha256.New, sessionKey(password))
+	message := exp + "." + n + "." + userID
+	mac := hmac.New(sha256.New, sessionKey(hash))
 	_, _ = mac.Write([]byte(message))
 	return message + "." + base64.RawURLEncoding.EncodeToString(mac.Sum(nil)), nil
 }
 
-func validSessionToken(password, token string) bool {
+// validSessionToken 校验签名并解析出 userID。
+func validSessionToken(users *user.Manager, token string) (string, bool) {
 	parts := strings.Split(token, ".")
-	if len(parts) != 3 {
-		return false
+	if len(parts) != 4 {
+		return "", false
 	}
 	exp, err := strconv.ParseInt(parts[0], 10, 64)
 	if err != nil || exp <= time.Now().Unix() {
-		return false
+		return "", false
 	}
 	if _, err := base64.RawURLEncoding.DecodeString(parts[1]); err != nil {
-		return false
+		return "", false
 	}
-	sig, err := base64.RawURLEncoding.DecodeString(parts[2])
+	userID := parts[2]
+	hash, ok := users.PasswordHash(userID)
+	if !ok {
+		return "", false
+	}
+	sig, err := base64.RawURLEncoding.DecodeString(parts[3])
 	if err != nil {
-		return false
+		return "", false
 	}
-	mac := hmac.New(sha256.New, sessionKey(password))
-	_, _ = mac.Write([]byte(parts[0] + "." + parts[1]))
-	return hmac.Equal(sig, mac.Sum(nil))
+	mac := hmac.New(sha256.New, sessionKey(hash))
+	_, _ = mac.Write([]byte(parts[0] + "." + parts[1] + "." + parts[2]))
+	return userID, hmac.Equal(sig, mac.Sum(nil))
 }
 
-func cookieSession(r *http.Request, password string) bool {
-	if password == "" {
-		return false
-	}
+// cookieSession 解析 Cookie 返回已认证用户。
+func cookieSession(users *user.Manager, r *http.Request) (user.User, bool) {
 	c, err := r.Cookie(sessionCookie)
-	if err != nil {
-		return false
+	if err != nil || tokenRevoked(c.Value) {
+		return user.User{}, false
 	}
-	return !tokenRevoked(c.Value) && validSessionToken(password, c.Value)
+	userID, ok := validSessionToken(users, c.Value)
+	if !ok {
+		return user.User{}, false
+	}
+	u, ok := users.Get(userID)
+	return u, ok
 }
 
 // sameOrigin 允许缺省 Origin（脚本直接调用）；只要带上了就必须指向本站。
@@ -188,83 +203,33 @@ func setSessionCookie(w http.ResponseWriter, r *http.Request, token string, maxA
 	})
 }
 
-// LoginHandler 校验密码并下发签名会话 Cookie，替代浏览器的 Basic 弹窗。
-func LoginHandler(password string) http.HandlerFunc {
-	want := sha256.Sum256([]byte(password))
-	return func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Cache-Control", "no-store")
-		w.Header().Set("X-Frame-Options", "DENY")
-		w.Header().Set("X-Content-Type-Options", "nosniff")
-		if r.Method != http.MethodPost {
-			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-			return
-		}
-		if !sameOrigin(r) {
-			writeStatusJSON(w, http.StatusForbidden, map[string]string{"error": "forbidden origin"})
-			return
-		}
-		if !loginAllowed(r) {
-			writeStatusJSON(w, http.StatusTooManyRequests, map[string]string{"error": "尝试次数过多，请稍后再试"})
-			return
-		}
-		var req struct {
-			Username string `json:"username"`
-			Password string `json:"password"`
-		}
-		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
-		if err := dec.Decode(&req); err != nil || (req.Username != "" && req.Username != "admin") {
-			noteLoginFailure(r)
-			writeStatusJSON(w, http.StatusUnauthorized, map[string]string{"error": "账号或密码错误"})
-			return
-		}
-		got := sha256.Sum256([]byte(req.Password))
-		if password == "" || subtle.ConstantTimeCompare(got[:], want[:]) != 1 {
-			noteLoginFailure(r)
-			writeStatusJSON(w, http.StatusUnauthorized, map[string]string{"error": "账号或密码错误"})
-			return
-		}
-		token, err := newSessionToken(password)
-		if err != nil {
-			writeStatusJSON(w, http.StatusInternalServerError, map[string]string{"error": "会话签发失败"})
-			return
-		}
-		clearLoginFailures(r)
-		setSessionCookie(w, r, token, int(sessionTTL.Seconds()))
-		writeStatusJSON(w, http.StatusOK, map[string]any{"ok": true, "expires_in": int(sessionTTL.Seconds())})
-	}
+// ---- request context：把当前用户传给各 handler ----
+
+type ctxKey int
+
+const userCtxKey ctxKey = 1
+
+func withUser(r *http.Request, u user.User) *http.Request {
+	return r.WithContext(contextWithUser(r, u))
 }
 
-// LogoutHandler 清除会话 Cookie。
-func LogoutHandler() http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Cache-Control", "no-store")
-		if r.Method != http.MethodPost {
-			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-			return
-		}
-		if !sameOrigin(r) {
-			writeStatusJSON(w, http.StatusForbidden, map[string]string{"error": "forbidden origin"})
-			return
-		}
-		if c, err := r.Cookie(sessionCookie); err == nil {
-			revokeToken(c.Value)
-		}
-		setSessionCookie(w, r, "", -1)
-		writeStatusJSON(w, http.StatusOK, map[string]bool{"ok": true})
+func currentUser(r *http.Request) user.User {
+	if u, ok := userFromContext(r); ok {
+		return u
 	}
+	return user.User{ID: user.AdminID, Username: "admin", IsAdmin: true}
 }
 
-// SessionHandler 供前端探活；不暴露任何密码或令牌内容。
-func SessionHandler(password string) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet {
-			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-			return
-		}
-		user, provided, ok := r.BasicAuth()
-		sum := sha256.Sum256([]byte(provided))
-		want := sha256.Sum256([]byte(password))
-		basic := ok && user == "admin" && password != "" && subtle.ConstantTimeCompare(sum[:], want[:]) == 1
-		writeStatusJSON(w, http.StatusOK, map[string]bool{"authenticated": basic || cookieSession(r, password)})
+// ownerForRequest 返回当前请求的数据归属账号。
+func ownerForRequest(r *http.Request) string {
+	u := currentUser(r)
+	if u.ID == "" {
+		return user.AdminID
 	}
+	return u.ID
 }
+
+// isAdminRequest 判断当前用户是否管理员（管理员可跨账号查看全部）。
+func isAdminRequest(r *http.Request) bool { return currentUser(r).IsAdmin }
+
+var _ = subtle.ConstantTimeCompare

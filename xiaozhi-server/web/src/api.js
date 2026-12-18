@@ -33,6 +33,9 @@ async function post(path, body) {
 }
 
 export const api = {
+  // 账号
+  profile: () => get('/api/admin/account/profile'),
+  changePassword: (old_password, new_password) => post('/api/admin/account/password', { old_password, new_password }),
   overview: () => get('/api/admin/overview'),
   devices: () => get('/api/admin/devices'),
   capabilities: () => get('/api/admin/capabilities'),

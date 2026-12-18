@@ -3,6 +3,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
@@ -28,7 +29,9 @@ import (
 	"github.com/local/xiaozhi-server/internal/pipeline"
 	"github.com/local/xiaozhi-server/internal/protocol"
 	"github.com/local/xiaozhi-server/internal/store"
+	"github.com/local/xiaozhi-server/internal/tenant"
 	"github.com/local/xiaozhi-server/internal/tool"
+	"github.com/local/xiaozhi-server/internal/user"
 	"github.com/local/xiaozhi-server/internal/weather"
 	"github.com/local/xiaozhi-server/internal/web"
 )
@@ -184,6 +187,36 @@ func main() {
 	// 一次性迁移旧 JSONL（仅当对应表为空）。cfg.History.File / cfg.Music.CallsFile 是旧路径。
 	db.MigrateLegacy(cfg.History.File, cfg.Music.CallsFile)
 
+	// ---------- 多账号体系 + 租户运行时 ----------
+	users := user.New(db)
+	adminPassword, err := admin.Password("data/admin-password")
+	if err != nil {
+		log.Fatalf("初始化管理密码失败: %v", err)
+	}
+	if err := users.EnsureAdmin(adminPassword); err != nil {
+		log.Fatalf("初始化 admin 账号失败: %v", err)
+	}
+	tenantRT := tenant.New(ctx, users, cfg)
+	defer tenantRT.Close()
+	if n, _ := users.Count(); n == 0 {
+		log.Print("账号体系就绪")
+	} else {
+		log.Printf("账号体系就绪: 当前 %d 个账号", n)
+	}
+
+	// 把全局工具替换为「租户感知」版本：天气/音源按设备归属账号取独立配置。
+	if err := tools.Replace(tool.NewWeatherToolTenant(weatherHolder, ipLocator, func(ownerID string) *tool.ProviderHolder {
+		return tenantRT.WeatherFor(ownerID)
+	})); err != nil {
+		log.Printf("[tenant] 替换天气工具失败: %v", err)
+	}
+	if err := tools.Replace(tool.NewMusicToolTenant(musicClient, musicStore, cfg.Music.PlayBaseURL, func(ownerID string) (*music.Client, string) {
+		c, mcfg := tenantRT.MusicFor(ownerID)
+		return c, mcfg.PlayBaseURL
+	})); err != nil {
+		log.Printf("[tenant] 替换音源工具失败: %v", err)
+	}
+
 	// ---------- 对话记录存储 ----------
 	histStore, err := history.NewWithDB(db, cfg.History.MaxRecords)
 	if err != nil {
@@ -213,7 +246,7 @@ func main() {
 	musicAudio := capability.NewMusicAudioHTTP("http://127.0.0.1:8002")
 	pipe := pipeline.New(caps, tools, codec, nil, cfg.Session.MemoryTurns).
 		SetHistory(histStore).SetVAD(vadClient).SetMusicAudio(musicAudio).SetMusicCalls(callStore).
-		SetLLMPool(llmPool)
+		SetLLMPool(llmPool).SetTenant(tenantRT)
 
 	// ---------- 设备自报验证码绑定（强制开启，所有设备必须先绑定） ----------
 	activationMgr := activation.New(db, cfg.Activation.Message)
@@ -221,11 +254,11 @@ func main() {
 
 	// ---------- 智能体管理（角色 / System Prompt / 音色 / 设备绑定） ----------
 	agentMgr := agent.New(db)
-	if err := agentMgr.EnsureDefault(); err != nil {
+	if err := agentMgr.EnsureDefault(user.AdminID); err != nil {
 		log.Printf("智能体初始化失败（不影响使用内置人设）: %v", err)
 	} else {
-		if list, e := agentMgr.List(); e == nil {
-			log.Printf("智能体管理就绪: 当前 %d 个（设备未显式绑定时使用默认智能体）", len(list))
+		if list, e := agentMgr.List(user.AdminID); e == nil {
+			log.Printf("智能体管理就绪: admin 当前 %d 个（设备未显式绑定时使用默认智能体）", len(list))
 		}
 	}
 
@@ -250,6 +283,8 @@ func main() {
 		SetNews(newsHolder, cfg.News).
 		SetActivation(activationMgr).
 		SetAgents(agentMgr).
+		SetUsers(users).
+		SetTenant(tenantRT).
 		SetLLMPool(llmPool)
 	management := http.NewServeMux()
 	adminAPI.Register(management)
@@ -263,18 +298,32 @@ func main() {
 	// Vue3 管理台：嵌入二进制，访问 "/" 或 "/admin/" 都能打开。
 	// Handler 内部自行处理路径前缀与静态文件回退，无需 StripPrefix。
 	management.Handle("/", web.Handler())
-	password, err := admin.Password("data/admin-password")
-	if err != nil {
-		log.Fatalf("初始化管理台密码失败: %v", err)
+
+	// 新账号初始化：默认智能体 + 从全局配置复制一份私有 LLM/音源/天气配置。
+	onRegister := func(userID string) error {
+		if e := agentMgr.EnsureDefault(userID); e != nil {
+			return e
+		}
+		// 租户运行时惰性构造即可（配置缺省自动回退全局），这里预写一份快照使其可独立编辑。
+		if e := users.SetConfig(userID, tenant.KindLLM, jsonBlob(cfg.Capabilities.LLM)); e != nil {
+			return e
+		}
+		if e := users.SetConfig(userID, tenant.KindWeather, jsonBlob(wcfg)); e != nil {
+			return e
+		}
+		return users.SetConfig(userID, tenant.KindMusic, jsonBlob(tenant.MusicConfig{
+			SourceURL: cfg.Music.SourceURL, Quality: cfg.Music.Quality, PlayBaseURL: cfg.Music.PlayBaseURL,
+		}))
 	}
-	log.Print("管理台账号 admin，密码来自 XIAOZHI_ADMIN_PASSWORD 或 data/admin-password")
-	// 登录页与登录接口必须在鉴权之外：未登录时也能打开页面并提交密码。
-	// Cookie 会话由下面的 Protect 校验；Basic 认证仍兼容脚本和旧客户端。
+
+	// 登录页与登录/注册接口在鉴权之外：未登录时也能打开页面并提交。
+	log.Print("管理台账号体系就绪：admin（密码来自 XIAOZHI_ADMIN_PASSWORD 或 data/admin-password），开放注册")
 	mux.HandleFunc("/login", admin.LoginPage())
-	mux.HandleFunc("/api/admin/login", admin.LoginHandler(password))
+	mux.HandleFunc("/api/admin/login", admin.LoginHandler(users))
+	mux.HandleFunc("/api/admin/register", admin.RegisterHandler(users, onRegister))
 	mux.HandleFunc("/api/admin/logout", admin.LogoutHandler())
-	mux.HandleFunc("/api/admin/session", admin.SessionHandler(password))
-	mux.Handle("/", admin.Protect(password, management))
+	mux.HandleFunc("/api/admin/session", admin.SessionHandler(users))
+	mux.Handle("/", admin.Protect(users, management))
 
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// 设备侧请求日志：OTA / WS 的每次访问都记录，便于排查设备是否报到、
@@ -311,6 +360,12 @@ func main() {
 		log.Fatalf("服务退出: %v", err)
 	}
 	log.Println("=== 服务已停止 ===")
+}
+
+// jsonBlob 把配置序列化为 JSON 字符串存入 user_configs。
+func jsonBlob(v any) string {
+	b, _ := json.Marshal(v)
+	return string(b)
 }
 
 func mustSelect(r *capability.Registry, kind capability.Kind, name string) {

@@ -32,6 +32,17 @@ func (r *Registry) Register(t Tool) error {
 	return nil
 }
 
+// Replace 覆盖同名工具（用于多租户装配阶段把全局工具替换为租户感知版本）。
+func (r *Registry) Replace(t Tool) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if _, ok := r.tools[t.Name()]; !ok {
+		return fmt.Errorf("工具 %s 尚未注册", t.Name())
+	}
+	r.tools[t.Name()] = t
+	return nil
+}
+
 // Specs 生成给 LLM 的 function_call 列表（全部工具）。
 func (r *Registry) Specs() []capability.ToolSpec {
 	return r.SpecsFor(nil)

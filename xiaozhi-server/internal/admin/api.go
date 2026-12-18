@@ -17,7 +17,9 @@ import (
 	"github.com/local/xiaozhi-server/internal/music"
 	"github.com/local/xiaozhi-server/internal/musiccall"
 	"github.com/local/xiaozhi-server/internal/protocol"
+	"github.com/local/xiaozhi-server/internal/tenant"
 	"github.com/local/xiaozhi-server/internal/tool"
+	"github.com/local/xiaozhi-server/internal/user"
 	"github.com/local/xiaozhi-server/internal/weather"
 )
 
@@ -40,6 +42,8 @@ type Server struct {
 	newsCfg        config.NewsConfig    // 当前新闻配置
 	activation     *activation.Manager  // 设备自报验证码绑定状态机
 	agents         *agent.Manager       // 智能体管理
+	users          *user.Manager        // 多账号管理
+	tenant         *tenant.Runtime      // 多租户运行时（按账号隔离 LLM/天气/音源）
 	llmPool        *capability.LLMPool  // 智能体可选 LLM 渠道池（热更新同步）
 	mu             sync.RWMutex         // 保护热更新时对 cfg 的读写
 	startedAt      time.Time
@@ -118,6 +122,7 @@ func (s *Server) Register(mux *http.ServeMux) {
 	mux.HandleFunc("/api/admin/music/sources", s.musicSourcesProxy)
 	mux.HandleFunc("/api/admin/music/sources/", s.musicSourcesProxy)
 	mux.HandleFunc("/api/admin/music/settings", s.musicSettingsProxy)
+	mux.HandleFunc("/api/admin/music/config", s.musicConfigSave)
 	mux.HandleFunc("/api/admin/logs", s.logs)
 	mux.HandleFunc("/api/admin/logs/clear", s.logsClear)
 	// 设备自报验证码绑定
@@ -136,6 +141,20 @@ func (s *Server) Register(mux *http.ServeMux) {
 	mux.HandleFunc("/api/admin/agents/unbind", s.agentsUnbind)
 	mux.HandleFunc("/api/admin/agents/device-map", s.agentsDeviceMap)
 	mux.HandleFunc("/api/admin/agent-options", s.agentOptions)
+	// 账号（改密需要登录态，放在保护区内；注册/登录在外层 mux）。
+	mux.HandleFunc("/api/admin/account/password", ChangePasswordHandler(s.users))
+	mux.HandleFunc("/api/admin/account/profile", s.accountProfile)
+}
+
+// SetUsers / SetTenant 注入多账号与租户运行时。
+func (s *Server) SetUsers(u *user.Manager) *Server {
+	s.users = u
+	return s
+}
+
+func (s *Server) SetTenant(t *tenant.Runtime) *Server {
+	s.tenant = t
+	return s
 }
 
 // logs 返回内存中的最近日志行，管理台「运行日志」页轮询此接口。

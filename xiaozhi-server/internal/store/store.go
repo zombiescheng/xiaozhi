@@ -65,6 +65,22 @@ func (d *DB) init() error {
 		}
 	}
 	for _, ddl := range []string{
+		// 多租户：账号体系与每账号独立配置。首个账号 id 固定为 "admin"。
+		`CREATE TABLE IF NOT EXISTS users (
+			id TEXT PRIMARY KEY,
+			username TEXT NOT NULL UNIQUE,
+			password_hash TEXT NOT NULL,
+			is_admin INTEGER NOT NULL DEFAULT 0,
+			created_at TEXT NOT NULL
+		)`,
+		// 用户配置：kind = llm | music | weather；data 为 JSON 快照。
+		`CREATE TABLE IF NOT EXISTS user_configs (
+			user_id TEXT NOT NULL,
+			kind TEXT NOT NULL,
+			data TEXT NOT NULL,
+			updated_at TEXT NOT NULL,
+			PRIMARY KEY (user_id, kind)
+		)`,
 		`CREATE TABLE IF NOT EXISTS history (
 			id TEXT PRIMARY KEY,
 			time TEXT NOT NULL,
@@ -130,6 +146,7 @@ func (d *DB) init() error {
 		`CREATE INDEX IF NOT EXISTS idx_llm_time ON llm_logs(started_at DESC)`,
 		`CREATE TABLE IF NOT EXISTS device_bindings (
 			device_id TEXT PRIMARY KEY,
+			owner_id TEXT NOT NULL DEFAULT 'admin',
 			client_id TEXT,
 			code TEXT,
 			challenge TEXT,
@@ -145,6 +162,7 @@ func (d *DB) init() error {
 		`CREATE INDEX IF NOT EXISTS idx_devices_status ON device_bindings(status)`,
 		`CREATE TABLE IF NOT EXISTS agents (
 			id TEXT PRIMARY KEY,
+			owner_id TEXT NOT NULL DEFAULT 'admin',
 			name TEXT NOT NULL,
 			description TEXT NOT NULL DEFAULT '',
 			system_prompt TEXT NOT NULL DEFAULT '',
@@ -164,6 +182,7 @@ func (d *DB) init() error {
 		`CREATE TABLE IF NOT EXISTS agent_devices (
 			device_id TEXT PRIMARY KEY,
 			agent_id TEXT NOT NULL,
+			owner_id TEXT NOT NULL DEFAULT 'admin',
 			bound_at TEXT NOT NULL
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_agent_devices_agent ON agent_devices(agent_id)`,
@@ -179,8 +198,20 @@ func (d *DB) init() error {
 		"llm_channel": "TEXT NOT NULL DEFAULT ''",
 		"tts_engine":  "TEXT NOT NULL DEFAULT ''",
 		"features":    "TEXT NOT NULL DEFAULT ''",
+		"owner_id":    "TEXT NOT NULL DEFAULT 'admin'",
 	}); err != nil {
 		return fmt.Errorf("迁移 agents 表: %w", err)
+	}
+	// 设备绑定旧库补归属列；历史设备全部归到首个账号 admin。
+	if err := d.ensureColumns("device_bindings", map[string]string{
+		"owner_id": "TEXT NOT NULL DEFAULT 'admin'",
+	}); err != nil {
+		return fmt.Errorf("迁移 device_bindings 表: %w", err)
+	}
+	if err := d.ensureColumns("agent_devices", map[string]string{
+		"owner_id": "TEXT NOT NULL DEFAULT 'admin'",
+	}); err != nil {
+		return fmt.Errorf("迁移 agent_devices 表: %w", err)
 	}
 	return nil
 }
@@ -251,7 +282,7 @@ func (d *DB) Clear(table string) error {
 // quoteTable 仅允许白名单表名，避免拼接注入。
 func quoteTable(name string) string {
 	switch name {
-	case "history", "music_calls", "llm_logs", "device_bindings", "agents", "agent_devices":
+	case "history", "music_calls", "llm_logs", "device_bindings", "agents", "agent_devices", "users", "user_configs":
 		return name
 	default:
 		return "''"

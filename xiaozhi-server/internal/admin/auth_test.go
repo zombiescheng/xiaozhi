@@ -8,7 +8,25 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/local/xiaozhi-server/internal/store"
+	"github.com/local/xiaozhi-server/internal/user"
 )
+
+// newTestUsers 创建带 admin 账号的 user.Manager；密码固定为传入值。
+func newTestUsers(t *testing.T, password string) *user.Manager {
+	t.Helper()
+	db, err := store.Open(filepath.Join(t.TempDir(), "users.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	m := user.New(db)
+	if err := m.EnsureAdmin(password); err != nil {
+		t.Fatal(err)
+	}
+	return m
+}
 
 func TestAdminAuthentication(t *testing.T) {
 	t.Setenv("XIAOZHI_ADMIN_PASSWORD", "")
@@ -31,7 +49,9 @@ func TestAdminAuthentication(t *testing.T) {
 	if _, err := Password(path); err == nil {
 		t.Fatal("empty password file accepted")
 	}
-	h := Protect(pw, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(204) }))
+
+	users := newTestUsers(t, pw)
+	h := Protect(users, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(204) }))
 	for _, tc := range []struct {
 		user, pass, origin string
 		status             int
@@ -57,7 +77,8 @@ func TestAdminAuthentication(t *testing.T) {
 }
 
 func TestLoginPageRedirectAndJSON(t *testing.T) {
-	h := Protect("secret", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(204) }))
+	users := newTestUsers(t, "secret")
+	h := Protect(users, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(204) }))
 	r := httptest.NewRequest("GET", "http://local.example/", nil)
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, r)
@@ -71,17 +92,18 @@ func TestLoginPageRedirectAndJSON(t *testing.T) {
 		t.Fatalf("unauthenticated API should return JSON 401: %d %s", w.Code, w.Body.String())
 	}
 	if w.Header().Get("WWW-Authenticate") != "" {
-		t.Fatal("no Basic challenge should be sent (would pop up a dialog)")
+		t.Fatal("no Basic challenge should be sent")
 	}
 }
 
 func TestLoginSessionFlow(t *testing.T) {
 	const password = "very-secret"
+	users := newTestUsers(t, password)
 	mux := http.NewServeMux()
-	mux.HandleFunc("/api/admin/login", LoginHandler(password))
+	mux.HandleFunc("/api/admin/login", LoginHandler(users))
 	mux.HandleFunc("/api/admin/logout", LogoutHandler())
-	mux.HandleFunc("/api/admin/session", SessionHandler(password))
-	mux.Handle("/private", Protect(password, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(204) })))
+	mux.HandleFunc("/api/admin/session", SessionHandler(users))
+	mux.Handle("/private", Protect(users, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(204) })))
 
 	login := func(pass, origin string) *httptest.ResponseRecorder {
 		body, _ := json.Marshal(map[string]string{"username": "admin", "password": pass})
@@ -136,19 +158,17 @@ func TestLoginSessionFlow(t *testing.T) {
 	r.AddCookie(cookies[0])
 	out = httptest.NewRecorder()
 	mux.ServeHTTP(out, r)
-	var sess map[string]bool
-	if err := json.Unmarshal(out.Body.Bytes(), &sess); err != nil || !sess["authenticated"] {
+	var sess map[string]any
+	if err := json.Unmarshal(out.Body.Bytes(), &sess); err != nil || sess["authenticated"] != true {
 		t.Fatalf("session probe failed: %s", out.Body.String())
 	}
 
-	// 登出后 Cookie 被清除，旧令牌不再被接受。
 	if got := withCookie("POST", "/api/admin/logout").Code; got != 200 {
 		t.Fatalf("logout failed: %d", got)
 	}
 	if got := withCookie("POST", "/private").Code; got != http.StatusUnauthorized {
 		t.Fatalf("old session should be rejected: %d", got)
 	}
-	// 篡改签名的 Cookie 也不能通过。
 	forged := *cookies[0]
 	forged.Value += "x"
 	r = httptest.NewRequest("POST", "http://local.example/private", nil)
@@ -162,7 +182,8 @@ func TestLoginSessionFlow(t *testing.T) {
 }
 
 func TestLoginRateLimit(t *testing.T) {
-	h := LoginHandler("secret")
+	users := newTestUsers(t, "secret")
+	h := LoginHandler(users)
 	for i := 0; i < maxFailures; i++ {
 		r := httptest.NewRequest("POST", "http://local.example/api/admin/login", strings.NewReader(`{"password":"bad"}`))
 		r.RemoteAddr = "198.51.100.7:12345"
@@ -198,6 +219,7 @@ func TestMusicProxyStripsCredentials(t *testing.T) {
 	}))
 	defer srv.Close()
 	s.cfg.Music.SourceURL = srv.URL
+	users := newTestUsers(t, "test")
 	mux := http.NewServeMux()
 	s.Register(mux)
 	for _, path := range []string{"/api/admin/music/sources", "/api/admin/music/settings"} {
@@ -208,7 +230,7 @@ func TestMusicProxyStripsCredentials(t *testing.T) {
 		r.Header.Set("Sec-Fetch-Site", "same-origin")
 		r.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
-		Protect("test", mux).ServeHTTP(w, r)
+		Protect(users, mux).ServeHTTP(w, r)
 		if w.Code != 200 || w.Body.String() != "{}" {
 			t.Fatalf("proxy failed: %d %s", w.Code, w.Body)
 		}

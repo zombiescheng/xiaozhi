@@ -25,22 +25,13 @@ type llmChannelView struct {
 	APIKeySet bool   `json:"api_key_set"`
 }
 
-// llmRuntimeView 当前运行中的多渠道路由状态。
-type llmRuntimeView struct {
-	Primary        string `json:"primary"`
-	Backup         string `json:"backup"`
-	FallbackCount  int64  `json:"fallback_count"`
-	LastFallbackAt string `json:"last_fallback_at,omitempty"`
-	LastError      string `json:"last_error,omitempty"`
-}
-
 // llmConfigView 管理台 LLM 配置页整体视图。
+// 多租户 + 去主备：只有渠道列表与"默认渠道"（列表首个），用哪个 LLM 由智能体自选。
 type llmConfigView struct {
-	Primary  string           `json:"primary"`
-	Backup   string           `json:"backup"`
-	Channels []llmChannelView `json:"channels"`
-	Running  string           `json:"running"` // Registry 当前实际选中的实现
-	Runtime  *llmRuntimeView  `json:"runtime,omitempty"`
+	Channels       []llmChannelView `json:"channels"`
+	DefaultChannel string           `json:"default_channel"` // 列表首个可用渠道（展示用）
+	Running        string           `json:"running"`         // 当前账号默认渠道名
+	Isolated       bool             `json:"isolated"`        // 是否为账号私有配置
 }
 
 type llmChannelReq struct {
@@ -54,13 +45,14 @@ type llmChannelReq struct {
 }
 
 type llmSaveReq struct {
-	Primary  string          `json:"primary"`
-	Backup   string          `json:"backup"`
 	Channels []llmChannelReq `json:"channels"`
+	// Primary/Backup 保留字段仅为兼容旧前端请求，服务端忽略（主备已废除）。
+	Primary string `json:"primary,omitempty"`
+	Backup  string `json:"backup,omitempty"`
 }
 
 type llmTestReq struct {
-	ChannelID string `json:"channel_id"` // 编辑已保存渠道时用于回退已保存的 Key / 字段
+	ChannelID string `json:"channel_id"`
 	Provider  string `json:"provider"`
 	Protocol  string `json:"protocol"`
 	BaseURL   string `json:"base_url"`
@@ -71,17 +63,12 @@ type llmTestReq struct {
 // channelSpec 把 config.LLMChannel 转成 capability 层构造参数（解析出真实 Key）。
 func channelSpec(ch config.LLMChannel) capability.LLMChannelSpec {
 	return capability.LLMChannelSpec{
-		ID:       ch.ID,
-		Name:     ch.Name,
-		Provider: ch.Provider,
-		Protocol: ch.Protocol,
-		BaseURL:  ch.BaseURL,
-		Model:    ch.Model,
-		APIKey:   ch.EffectiveKey(),
+		ID: ch.ID, Name: ch.Name, Provider: ch.Provider, Protocol: ch.Protocol,
+		BaseURL: ch.BaseURL, Model: ch.Model, APIKey: ch.EffectiveKey(),
 	}
 }
 
-// llm 分发 GET（读配置）/ POST（保存并立即生效）。
+// llm 分发 GET（读当前账号配置）/ POST（保存并立即生效）。
 func (s *Server) llm(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
@@ -93,44 +80,29 @@ func (s *Server) llm(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// llmConfigGet 返回多渠道配置（Key 脱敏）与运行中路由状态。
+// llmConfigGet 返回当前账号的多渠道配置（Key 脱敏）。
 func (s *Server) llmConfigGet(w http.ResponseWriter, r *http.Request) {
-	s.mu.RLock()
+	owner := ownerForRequest(r)
 	cfg := s.cfg.Capabilities.LLM
-	s.mu.RUnlock()
-
+	isolated := false
+	if s.tenant != nil {
+		cfg = s.tenant.LLMConfig(owner)
+		isolated = true
+	}
 	view := llmConfigView{
-		Primary:  cfg.Primary,
-		Backup:   cfg.Backup,
 		Channels: make([]llmChannelView, 0, len(cfg.Channels)),
-		Running:  s.caps.Selected(capability.KindLLM),
+		Isolated: isolated,
 	}
 	for _, ch := range cfg.Channels {
 		key := ch.EffectiveKey()
 		view.Channels = append(view.Channels, llmChannelView{
-			ID:        ch.ID,
-			Name:      ch.Name,
-			Provider:  ch.Provider,
-			Protocol:  ch.Protocol,
-			BaseURL:   ch.BaseURL,
-			Model:     ch.Model,
-			APIKey:    maskKey(key),
-			APIKeySet: key != "",
+			ID: ch.ID, Name: ch.Name, Provider: ch.Provider, Protocol: ch.Protocol,
+			BaseURL: ch.BaseURL, Model: ch.Model, APIKey: maskKey(key), APIKeySet: key != "",
 		})
 	}
-	if llm, err := s.caps.GetLLM(); err == nil {
-		if st, ok := llm.(interface {
-			Status() capability.RouterStatus
-		}); ok {
-			rs := st.Status()
-			view.Runtime = &llmRuntimeView{
-				Primary:        rs.Primary,
-				Backup:         rs.Backup,
-				FallbackCount:  rs.FallbackCount,
-				LastFallbackAt: rs.LastFallbackAt,
-				LastError:      rs.LastError,
-			}
-		}
+	if n := len(cfg.Channels); n > 0 {
+		view.DefaultChannel = cfg.Channels[0].ID
+		view.Running = cfg.Channels[0].Name
 	}
 	writeJSON(w, view)
 }
@@ -147,9 +119,10 @@ func (s *Server) llmTest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.mu.RLock()
 	cur := s.cfg.Capabilities.LLM
-	s.mu.RUnlock()
+	if s.tenant != nil {
+		cur = s.tenant.LLMConfig(ownerForRequest(r))
+	}
 
 	protocol := strings.ToLower(strings.TrimSpace(req.Protocol))
 	provider := strings.ToLower(strings.TrimSpace(req.Provider))
@@ -157,7 +130,6 @@ func (s *Server) llmTest(w http.ResponseWriter, r *http.Request) {
 	model := strings.TrimSpace(req.Model)
 	key := strings.TrimSpace(req.APIKey)
 
-	// 编辑已保存的渠道时，协议/地址/模型/Key 留空都回退该渠道已保存值（Key 不回传明文）
 	if ch := cur.Channel(req.ChannelID); ch != nil {
 		if protocol == "" {
 			protocol = ch.Protocol
@@ -197,12 +169,8 @@ func (s *Server) llmTest(w http.ResponseWriter, r *http.Request) {
 	}
 
 	llm, err := capability.BuildLLM(r.Context(), capability.LLMChannelSpec{
-		Name:     "测试渠道",
-		Provider: provider,
-		Protocol: protocol,
-		BaseURL:  baseURL,
-		Model:    model,
-		APIKey:   key,
+		Name: "测试渠道", Provider: provider, Protocol: protocol,
+		BaseURL: baseURL, Model: model, APIKey: key,
 	}, "test")
 	if err != nil {
 		writeJSON(w, map[string]any{"ok": false, "error": err.Error()})
@@ -215,15 +183,14 @@ func (s *Server) llmTest(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	stream, err := llm.Chat(ctx, capability.ChatRequest{
 		Messages: []capability.Message{{Role: "user", Content: "请只回复两个字：收到"}},
-		Source:   "admin-test",
-		Round:    1,
+		Source: "admin-test", Round: 1,
 	})
 	if err != nil {
 		writeJSON(w, map[string]any{"ok": false, "error": friendlyErr(err)})
 		return
 	}
 	var sb strings.Builder
-	for chunk := range stream { // 读完整个流，避免 consumeSSE 协程阻塞
+	for chunk := range stream {
 		if chunk.Text != "" && sb.Len() < 500 {
 			sb.WriteString(chunk.Text)
 		}
@@ -233,16 +200,13 @@ func (s *Server) llmTest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, map[string]any{
-		"ok":         true,
-		"latency_ms": time.Since(started).Milliseconds(),
-		"reply":      strings.TrimSpace(sb.String()),
-		"model":      model,
-		"protocol":   protocol,
+		"ok": true, "latency_ms": time.Since(started).Milliseconds(),
+		"reply": strings.TrimSpace(sb.String()), "model": model, "protocol": protocol,
 	})
 }
 
-// llmSave 持久化多渠道配置到 config.yaml，并热替换运行中的 LLM 路由（无需重启）。
-// 约束：主用必须且只能有一个；备用可选且最多一个（即 primary/backup 两个槽位）。
+// llmSave 保存当前账号的 LLM 渠道配置并即时重建该账号的渠道池。
+// 主备逻辑已废除：配置只是渠道清单，具体使用哪个渠道由智能体选择（未选则用首个）。
 func (s *Server) llmSave(w http.ResponseWriter, r *http.Request) {
 	var req llmSaveReq
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -250,15 +214,12 @@ func (s *Server) llmSave(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
+	owner := ownerForRequest(r)
 	cur := s.cfg.Capabilities.LLM
-	next := config.LLMConfig{
-		Primary:  strings.TrimSpace(req.Primary),
-		Backup:   strings.TrimSpace(req.Backup),
-		Channels: make([]config.LLMChannel, 0, len(req.Channels)),
+	if s.tenant != nil {
+		cur = s.tenant.LLMConfig(owner)
 	}
+	next := config.LLMConfig{Channels: make([]config.LLMChannel, 0, len(req.Channels))}
 	prevByID := make(map[string]config.LLMChannel, len(cur.Channels))
 	usedIDs := make(map[string]bool, len(cur.Channels))
 	for _, c := range cur.Channels {
@@ -303,16 +264,12 @@ func (s *Server) llmSave(w http.ResponseWriter, r *http.Request) {
 			name = config.LLMProviderLabel(provider)
 		}
 		ch := config.LLMChannel{
-			ID:       id,
-			Name:     name,
-			Provider: provider,
-			Protocol: protocol,
-			BaseURL:  strings.TrimSpace(in.BaseURL),
-			Model:    strings.TrimSpace(in.Model),
+			ID: id, Name: name, Provider: provider, Protocol: protocol,
+			BaseURL: strings.TrimSpace(in.BaseURL), Model: strings.TrimSpace(in.Model),
 		}
 		prev, existed := prevByID[id]
 		if existed {
-			ch.APIKeyEnv = prev.APIKeyEnv // 保留旧配置的环境变量名（兼容迁移来的渠道）
+			ch.APIKeyEnv = prev.APIKeyEnv
 		}
 		if key := strings.TrimSpace(in.APIKey); key != "" {
 			ch.APIKey = key
@@ -325,95 +282,32 @@ func (s *Server) llmSave(w http.ResponseWriter, r *http.Request) {
 		}
 		next.Channels = append(next.Channels, ch)
 	}
-
-	if err := next.Validate(); err != nil {
+	// 去主备：首个渠道即默认（仅内部用于兼容字段，不再暴露主备概念）。
+	if len(next.Channels) > 0 {
+		next.Primary = next.Channels[0].ID
+	}
+	if err := next.ValidateNoBackup(); err != nil {
 		writeJSON(w, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
 
-	// 先构造并初始化新实例：配置有问题时直接返回，不动运行中服务。
-	ctx := context.Background()
-	primaryCh := next.PrimaryChannel()
-	primaryLLM, err := capability.BuildLLM(ctx, channelSpec(*primaryCh), "primary")
-	if err != nil {
-		writeJSON(w, map[string]any{"ok": false, "error": "主用渠道初始化失败: " + err.Error()})
-		return
-	}
-	var backupLLM capability.LLM
-	backupName := ""
-	if bc := next.BackupChannel(); bc != nil {
-		backupLLM, err = capability.BuildLLM(ctx, channelSpec(*bc), "backup")
-		if err != nil {
-			_ = primaryLLM.Close()
-			writeJSON(w, map[string]any{"ok": false, "error": "备用渠道初始化失败: " + err.Error()})
+	if s.tenant == nil {
+		// 未启用多租户时回退到全局配置文件保存（兼容旧部署）。
+		if err := config.UpdateLLMConfig(s.cfgPath, next); err != nil {
+			writeJSON(w, map[string]any{"ok": false, "error": "保存配置失败: " + err.Error()})
 			return
 		}
-		backupName = bc.Name
-	}
-	router := capability.NewFailoverLLM(primaryLLM, backupLLM, primaryCh.Name, backupName)
-
-	// ① 先落盘，成功后再热切换，避免磁盘与内存不一致。
-	if err := config.UpdateLLMConfig(s.cfgPath, next); err != nil {
-		_ = router.Close()
+		s.mu.Lock()
+		s.cfg.Capabilities.LLM = next
+		s.mu.Unlock()
+	} else if err := s.tenant.SaveLLMConfig(owner, next); err != nil {
+		log.Printf("[admin] 保存账号 %s LLM 配置失败: %v", owner, err)
 		writeJSON(w, map[string]any{"ok": false, "error": "保存配置失败: " + err.Error()})
 		return
 	}
-	// ② 热替换路由实例；下一轮对话立即使用新主备配置。
-	if err := s.caps.Replace(router); err != nil {
-		_ = router.Close()
-		writeJSON(w, map[string]any{"ok": false, "error": "热替换实例失败: " + err.Error()})
-		return
-	}
-	if err := s.caps.Select(capability.KindLLM, router.Name()); err != nil {
-		writeJSON(w, map[string]any{"ok": false, "error": "切换实现失败: " + err.Error()})
-		return
-	}
-	s.cfg.Capabilities.LLM = next
 
-	// 同步智能体渠道池：让新配置的渠道立即成为智能体可选项（旧实例由 Reload 内部关闭）。
-	if s.llmPool != nil {
-		specs := make([]capability.LLMChannelSpec, 0, len(next.Channels))
-		for _, ch := range next.Channels {
-			specs = append(specs, channelSpec(ch))
-		}
-		s.llmPool.Reload(context.Background(), specs)
-	}
-
-	backupLog := "未设置"
-	if backupName != "" {
-		backupLog = backupName
-	}
-	log.Printf("[admin] LLM 渠道配置已热更新: 主用=%s(%s/%s) 备用=%s 渠道数=%d",
-		primaryCh.Name, primaryCh.Protocol, primaryCh.Model, backupLog, len(next.Channels))
 	writeJSON(w, map[string]any{
-		"ok":      true,
-		"message": "已保存并立即生效（无需重启）",
-		"running": router.Name(),
+		"ok": true, "message": "已保存并立即生效", "channels": len(next.Channels),
+		"default_channel": next.Primary,
 	})
-}
-
-// maskKey 保留前 4 后 4，中间打码；空值返回空串由前端判断。
-func maskKey(v string) string {
-	if v == "" {
-		return ""
-	}
-	if len(v) <= 8 {
-		return strings.Repeat("*", len(v))
-	}
-	return v[:4] + "****" + v[len(v)-4:]
-}
-
-// friendlyErr 把常见的底层报错转成可操作的提示。
-func friendlyErr(err error) string {
-	msg := err.Error()
-	if strings.Contains(msg, "401") {
-		return fmt.Sprintf("API Key 无效或已过期（401）：%s", msg)
-	}
-	if strings.Contains(msg, "404") {
-		return fmt.Sprintf("接口地址或模型名不正确（404）：%s", msg)
-	}
-	if strings.Contains(msg, "timeout") || strings.Contains(msg, "context deadline") {
-		return "请求超时，请检查网络或供应商服务状态"
-	}
-	return msg
 }

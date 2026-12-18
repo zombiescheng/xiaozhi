@@ -118,6 +118,12 @@ func (s *WSServer) handle(w http.ResponseWriter, r *http.Request) {
 	sid := randomID()
 	sess := session.NewContext(deviceID, sid)
 	sess.ClientID = clientID
+	// 按设备解析归属账号，注入会话；后续 LLM/天气/音源都按该账号取独立配置。
+	if s.agents != nil {
+		if owner := s.agents.OwnerOf(deviceID); owner != "" {
+			sess.SetOwner(owner)
+		}
+	}
 	// 按设备解析智能体（优先显式绑定，否则默认智能体），注入会话快照。
 	// 后续整条对话链路（System Prompt / 音色 / 记忆轮数）都读这份快照。
 	if s.agents != nil {

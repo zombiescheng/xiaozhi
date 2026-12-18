@@ -37,6 +37,7 @@ const (
 // Device 管理台展示的设备绑定记录。
 type Device struct {
 	DeviceID    string `json:"device_id"`
+	OwnerID     string `json:"owner_id,omitempty"`
 	ClientID    string `json:"client_id"`
 	Code        string `json:"code,omitempty"`
 	Challenge   string `json:"challenge,omitempty"`
@@ -90,6 +91,15 @@ func (m *Manager) IsBound(deviceID string) bool {
 		return false // 未报到过的设备 = 未绑定
 	}
 	return status == StatusBound
+}
+
+// OwnerOf 返回设备归属账号；未认领/不存在返回空串。
+func (m *Manager) OwnerOf(deviceID string) string {
+	var owner string
+	if err := m.db.QueryRow("SELECT COALESCE(owner_id,'') FROM device_bindings WHERE device_id=?", deviceID).Scan(&owner); err != nil {
+		return ""
+	}
+	return owner
 }
 
 // IsBoundStrict 严格判定设备是否已绑定：无 Device-Id 也视为未绑定。
@@ -157,34 +167,39 @@ func (m *Manager) EnsurePending(rep Report) (code, challenge string, err error) 
 	if err != nil {
 		return "", "", err
 	}
+	// owner_id 为空表示"待认领"：设备报到时还不知道归属哪个账号，
+	// 由登录用户输入验证码时认领（BindByCode 写入 owner_id）。重报到不覆盖已认领归属。
 	_, err = m.db.Exec(`INSERT INTO device_bindings
-		(device_id, client_id, code, challenge, status, created_at, updated_at, last_seen, ua, board, app_version)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?)
+		(device_id, owner_id, client_id, code, challenge, status, created_at, updated_at, last_seen, ua, board, app_version)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(device_id) DO UPDATE SET
 			client_id=excluded.client_id, code=excluded.code, challenge=excluded.challenge,
 			status=excluded.status, updated_at=excluded.updated_at, last_seen=excluded.last_seen,
 			ua=excluded.ua, board=excluded.board, app_version=excluded.app_version, bound_at=NULL`,
-		rep.DeviceID, rep.ClientID, code, challenge, StatusPending, nowStr, nowStr, nowStr, rep.UA, rep.Board, rep.AppVersion)
+		rep.DeviceID, "", rep.ClientID, code, challenge, StatusPending, nowStr, nowStr, nowStr, rep.UA, rep.Board, rep.AppVersion)
 	if err != nil {
 		return "", "", fmt.Errorf("登记待绑定设备: %w", err)
 	}
 	return code, challenge, nil
 }
 
-// BindByCode 用 6 位验证码绑定设备。返回被绑定的 device_id。
-func (m *Manager) BindByCode(code string) (string, error) {
+// BindByCode 用 6 位验证码绑定设备并归属到 ownerID。返回被绑定的 device_id。
+func (m *Manager) BindByCode(code, ownerID string) (string, error) {
 	code = strings.TrimSpace(code)
 	if len(code) != 6 {
 		return "", errors.New("验证码必须是 6 位数字")
 	}
+	if ownerID == "" {
+		ownerID = "admin"
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	var deviceID, status, updatedAt string
+	var deviceID, status, updatedAt, existingOwner string
 	err := m.db.QueryRow(
-		"SELECT device_id, status, COALESCE(updated_at,'') FROM device_bindings WHERE code=? AND status=?",
+		"SELECT device_id, status, COALESCE(updated_at,''), COALESCE(owner_id,'') FROM device_bindings WHERE code=? AND status=?",
 		code, StatusPending,
-	).Scan(&deviceID, &status, &updatedAt)
+	).Scan(&deviceID, &status, &updatedAt, &existingOwner)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", errors.New("验证码无效或已被使用")
 	}
@@ -194,16 +209,21 @@ func (m *Manager) BindByCode(code string) (string, error) {
 	if t, e := time.Parse(time.RFC3339, updatedAt); e == nil && time.Since(t) > codeTTL {
 		return "", errors.New("验证码已过期，请重启设备获取新验证码")
 	}
+	// 已被某账号认领的待绑定设备（如解绑后），只能由该账号重新绑定，避免抢绑。
+	if existingOwner != "" && existingOwner != ownerID {
+		return "", errors.New("该设备正由其他账号绑定")
+	}
 	now := time.Now().Format(time.RFC3339)
-	if _, err := m.db.Exec("UPDATE device_bindings SET status=?, bound_at=?, updated_at=? WHERE device_id=?",
-		StatusBound, now, now, deviceID); err != nil {
+	if _, err := m.db.Exec("UPDATE device_bindings SET status=?, owner_id=?, bound_at=?, updated_at=? WHERE device_id=?",
+		StatusBound, ownerID, now, now, deviceID); err != nil {
 		return "", fmt.Errorf("绑定设备: %w", err)
 	}
 	return deviceID, nil
 }
 
 // Unbind 解绑设备（重新进入待激活状态，会轮换新验证码）。
-func (m *Manager) Unbind(deviceID string) error {
+// ownerID 非空时只解绑归属该账号的设备。解绑后 owner_id 清空，回到待认领状态。
+func (m *Manager) Unbind(deviceID, ownerID string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	code, err := genCode()
@@ -215,20 +235,26 @@ func (m *Manager) Unbind(deviceID string) error {
 		return err
 	}
 	now := time.Now().Format(time.RFC3339)
-	res, err := m.db.Exec(`UPDATE device_bindings SET status=?, code=?, challenge=?, bound_at=NULL, updated_at=? WHERE device_id=?`,
-		StatusPending, code, challenge, now, deviceID)
+	var res sql.Result
+	if ownerID != "" {
+		res, err = m.db.Exec(`UPDATE device_bindings SET status=?, code=?, challenge=?, owner_id='', bound_at=NULL, updated_at=? WHERE device_id=? AND owner_id=?`,
+			StatusPending, code, challenge, now, deviceID, ownerID)
+	} else {
+		res, err = m.db.Exec(`UPDATE device_bindings SET status=?, code=?, challenge=?, owner_id='', bound_at=NULL, updated_at=? WHERE device_id=?`,
+			StatusPending, code, challenge, now, deviceID)
+	}
 	if err != nil {
 		return fmt.Errorf("解绑设备: %w", err)
 	}
 	n, _ := res.RowsAffected()
 	if n == 0 {
-		return errors.New("设备不存在")
+		return errors.New("设备不存在或不属于当前账号")
 	}
 	return nil
 }
 
-// RegenerateCode 强制重新生成验证码与挑战串（设备丢失验证码/过期时使用）。
-func (m *Manager) RegenerateCode(deviceID string) (string, error) {
+// RegenerateCode 强制重新生成验证码与挑战串。ownerID 非空时校验归属。
+func (m *Manager) RegenerateCode(deviceID, ownerID string) (string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	code, err := genCode()
@@ -240,24 +266,39 @@ func (m *Manager) RegenerateCode(deviceID string) (string, error) {
 		return "", err
 	}
 	now := time.Now().Format(time.RFC3339)
-	res, err := m.db.Exec(`UPDATE device_bindings SET code=?, challenge=?, status=?, bound_at=NULL, updated_at=? WHERE device_id=?`,
-		code, challenge, StatusPending, now, deviceID)
+	var res sql.Result
+	if ownerID != "" {
+		res, err = m.db.Exec(`UPDATE device_bindings SET code=?, challenge=?, status=?, bound_at=NULL, updated_at=? WHERE device_id=? AND owner_id=?`,
+			code, challenge, StatusPending, now, deviceID, ownerID)
+	} else {
+		res, err = m.db.Exec(`UPDATE device_bindings SET code=?, challenge=?, status=?, bound_at=NULL, updated_at=? WHERE device_id=?`,
+			code, challenge, StatusPending, now, deviceID)
+	}
 	if err != nil {
 		return "", fmt.Errorf("重新生成验证码: %w", err)
 	}
 	n, _ := res.RowsAffected()
 	if n == 0 {
-		return "", errors.New("设备不存在")
+		return "", errors.New("设备不存在或不属于当前账号")
 	}
 	return code, nil
 }
 
-// List 返回全部设备绑定记录（待绑定在前，按最近上报时间倒序）。
-func (m *Manager) List() ([]Device, error) {
-	rows, err := m.db.Query(`SELECT device_id, COALESCE(client_id,''), COALESCE(code,''), COALESCE(challenge,''),
+// List 返回设备绑定记录（待绑定在前，按最近上报时间倒序）。
+// ownerID 为空 = 管理员看全部；否则只看自己的设备 + 尚未认领的待绑定设备
+// （未认领设备由登录用户输入验证码认领，谁接触设备谁绑定）。
+func (m *Manager) List(ownerID string) ([]Device, error) {
+	query := `SELECT device_id, COALESCE(owner_id,''), COALESCE(client_id,''), COALESCE(code,''), COALESCE(challenge,''),
 		status, COALESCE(created_at,''), COALESCE(bound_at,''), COALESCE(last_seen,''),
 		COALESCE(ua,''), COALESCE(board,''), COALESCE(app_version,''), COALESCE(updated_at,'')
-		FROM device_bindings ORDER BY (status='pending') DESC, last_seen DESC`)
+		FROM device_bindings`
+	args := []any{}
+	if ownerID != "" {
+		query += ` WHERE owner_id=? OR (owner_id='' AND status=?)`
+		args = append(args, ownerID, StatusPending)
+	}
+	query += ` ORDER BY (status='pending') DESC, last_seen DESC`
+	rows, err := m.db.Query(query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("查询设备列表: %w", err)
 	}
@@ -267,7 +308,7 @@ func (m *Manager) List() ([]Device, error) {
 	for rows.Next() {
 		var d Device
 		var updatedAt string
-		if err := rows.Scan(&d.DeviceID, &d.ClientID, &d.Code, &d.Challenge, &d.Status,
+		if err := rows.Scan(&d.DeviceID, &d.OwnerID, &d.ClientID, &d.Code, &d.Challenge, &d.Status,
 			&d.CreatedAt, &d.BoundAt, &d.LastSeen, &d.UA, &d.Board, &d.AppVersion, &updatedAt); err != nil {
 			return nil, fmt.Errorf("扫描设备记录: %w", err)
 		}

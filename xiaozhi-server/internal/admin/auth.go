@@ -5,15 +5,19 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/local/xiaozhi-server/internal/user"
 )
 
 // Password resolves a configured password or creates one once on a private volume.
+// 仅用于首次初始化内置 admin 账号；此后账号密码以散列存 SQLite。
 // Never send the generated value to the service logs or the admin log buffer.
 func Password(path string) (string, error) {
 	if p := strings.TrimSpace(os.Getenv("XIAOZHI_ADMIN_PASSWORD")); p != "" {
@@ -49,17 +53,13 @@ func Password(path string) (string, error) {
 	return p, f.Sync()
 }
 
-// Protect wraps both the UI and management API. ESP32 routes are registered separately.
-//
-// 浏览器访问走 /login 页面 + 签名 Cookie；Basic 认证继续保留给脚本和旧客户端。
-// 未登录的页面请求重定向到登录页，因此不会再弹出浏览器原生 Basic 对话框。
-func Protect(password string, next http.Handler) http.Handler {
-	want := sha256.Sum256([]byte(password))
+// Protect 包装管理台 UI 与 API。多用户：Cookie 会话或 Basic 认证解析出账号后，
+// 注入 request context 供 handler 做数据归属过滤。
+func Protect(users *user.Manager, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Frame-Options", "DENY")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
-		// Reject foreign origins before the handler can process a state-changing request.
 		if !sameOrigin(r) {
 			http.Error(w, "forbidden", http.StatusForbidden)
 			return
@@ -69,22 +69,36 @@ func Protect(password string, next http.Handler) http.Handler {
 			return
 		}
 
-		user, provided, ok := r.BasicAuth()
-		got := sha256.Sum256([]byte(provided))
-		basic := ok && user == "admin" && password != "" && subtle.ConstantTimeCompare(got[:], want[:]) == 1
-		session := cookieSession(r, password)
-		if basic || session {
-			// Cookie 会由浏览器自动带上，写操作必须带同源 Origin 才能通过，防止 CSRF。
-			if session && !basic && r.Method != http.MethodGet && r.Method != http.MethodHead &&
-				strings.TrimSpace(r.Header.Get("Origin")) == "" {
-				http.Error(w, "forbidden: missing origin", http.StatusForbidden)
-				return
+		// Basic 认证：username:password 查 users 表。
+		var authed user.User
+		ok := false
+		if name, pwd, basic := r.BasicAuth(); basic {
+			if u, valid := users.Authenticate(name, pwd); valid {
+				authed, ok = u, true
 			}
-			next.ServeHTTP(w, r)
+		}
+		// Cookie 会话。
+		if !ok {
+			if u, valid := cookieSession(users, r); valid {
+				authed, ok = u, true
+			}
+		}
+		if ok {
+			// Cookie 写操作必须带同源 Origin（CSRF 防护）；Basic 不受限。
+			if r.Method != http.MethodGet && r.Method != http.MethodHead &&
+				strings.TrimSpace(r.Header.Get("Origin")) == "" {
+				// Basic 客户端常不带 Origin，放行；Cookie 客户端必须带。
+				_, _, isBasic := r.BasicAuth()
+				if !isBasic {
+					http.Error(w, "forbidden: missing origin", http.StatusForbidden)
+					return
+				}
+			}
+			next.ServeHTTP(w, withUser(r, authed))
 			return
 		}
 
-		// 页面导航（Accept: text/html 或无 Accept）跳登录页，并记住原目标。
+		// 页面导航跳登录页；API 返回 JSON 让前端跳转。
 		if r.Method == http.MethodGet && !strings.HasPrefix(r.URL.Path, "/api/") && wantsHTML(r) {
 			target := r.URL.Path
 			if r.URL.RawQuery != "" {
@@ -93,7 +107,6 @@ func Protect(password string, next http.Handler) http.Handler {
 			http.Redirect(w, r, "/login?next="+url.QueryEscape(target), http.StatusFound)
 			return
 		}
-		// API 返回 JSON（不设 WWW-Authenticate），前端据此跳转登录页。
 		writeStatusJSON(w, http.StatusUnauthorized, map[string]string{
 			"error": "authentication required", "login": "/login",
 		})
@@ -104,3 +117,95 @@ func wantsHTML(r *http.Request) bool {
 	accept := r.Header.Get("Accept")
 	return accept == "" || strings.Contains(accept, "text/html")
 }
+
+// LoginHandler 校验账号密码并下发签名会话 Cookie。
+func LoginHandler(users *user.Manager) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("X-Frame-Options", "DENY")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		if !sameOrigin(r) {
+			writeStatusJSON(w, http.StatusForbidden, map[string]string{"error": "forbidden origin"})
+			return
+		}
+		if !loginAllowed(r) {
+			writeStatusJSON(w, http.StatusTooManyRequests, map[string]string{"error": "尝试次数过多，请稍后再试"})
+			return
+		}
+		var req struct {
+			Username string `json:"username"`
+			Password string `json:"password"`
+		}
+		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
+		if err := dec.Decode(&req); err != nil {
+			noteLoginFailure(r)
+			writeStatusJSON(w, http.StatusUnauthorized, map[string]string{"error": "账号或密码错误"})
+			return
+		}
+		if strings.TrimSpace(req.Username) == "" {
+			req.Username = "admin"
+		}
+		u, valid := users.Authenticate(req.Username, req.Password)
+		if !valid {
+			noteLoginFailure(r)
+			writeStatusJSON(w, http.StatusUnauthorized, map[string]string{"error": "账号或密码错误"})
+			return
+		}
+		token, err := newSessionToken(users, u.ID)
+		if err != nil {
+			writeStatusJSON(w, http.StatusInternalServerError, map[string]string{"error": "会话签发失败"})
+			return
+		}
+		clearLoginFailures(r)
+		setSessionCookie(w, r, token, int(sessionTTL.Seconds()))
+		writeStatusJSON(w, http.StatusOK, map[string]any{
+			"ok": true, "expires_in": int(sessionTTL.Seconds()),
+			"user": map[string]any{"id": u.ID, "username": u.Username, "is_admin": u.IsAdmin},
+		})
+	}
+}
+
+// LogoutHandler 清除会话 Cookie。
+func LogoutHandler() http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		if !sameOrigin(r) {
+			writeStatusJSON(w, http.StatusForbidden, map[string]string{"error": "forbidden origin"})
+			return
+		}
+		if c, err := r.Cookie(sessionCookie); err == nil {
+			revokeToken(c.Value)
+		}
+		setSessionCookie(w, r, "", -1)
+		writeStatusJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	}
+}
+
+// SessionHandler 返回当前登录账号信息；未登录返回 authenticated=false。
+func SessionHandler(users *user.Manager) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		if u, ok := cookieSession(users, r); ok {
+			writeStatusJSON(w, http.StatusOK, map[string]any{
+				"authenticated": true,
+				"user": map[string]any{"id": u.ID, "username": u.Username, "is_admin": u.IsAdmin},
+			})
+			return
+		}
+		writeStatusJSON(w, http.StatusOK, map[string]any{"authenticated": false})
+	}
+}
+
+var _ = sha256.Size
+var _ = subtle.ConstantTimeCompare

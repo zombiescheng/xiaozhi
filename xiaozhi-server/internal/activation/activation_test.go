@@ -40,7 +40,7 @@ func TestFullBindFlow(t *testing.T) {
 	}
 
 	// 3. 绑定
-	gotID, err := m.BindByCode(code)
+	gotID, err := m.BindByCode(code, "admin")
 	if err != nil || gotID != rep.DeviceID {
 		t.Fatalf("绑定失败: id=%q err=%v", gotID, err)
 	}
@@ -55,7 +55,7 @@ func TestFullBindFlow(t *testing.T) {
 	}
 
 	// 5. 同一验证码不能重复使用
-	if _, err := m.BindByCode(code); err == nil {
+	if _, err := m.BindByCode(code, "admin"); err == nil {
 		t.Fatal("已使用的验证码应失效")
 	}
 }
@@ -63,21 +63,21 @@ func TestFullBindFlow(t *testing.T) {
 func TestListAndUnbind(t *testing.T) {
 	m := newTestManager(t)
 	_, _, _ = m.EnsurePending(Report{DeviceID: "dev-x"})
-	list, err := m.List()
+	list, err := m.List("")
 	if err != nil || len(list) != 1 {
 		t.Fatalf("列表异常: n=%d err=%v", len(list), err)
 	}
 	if list[0].Status != StatusPending || list[0].CodeExpired {
 		t.Fatalf("待绑定记录异常: %+v", list[0])
 	}
-	newCode, err := m.RegenerateCode("dev-x")
+	newCode, err := m.RegenerateCode("dev-x", "")
 	if err != nil || len(newCode) != 6 {
 		t.Fatalf("重新生成失败: code=%q err=%v", newCode, err)
 	}
-	if err := m.Unbind("dev-x"); err != nil {
+	if err := m.Unbind("dev-x", ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := m.Unbind("not-exist"); err == nil {
+	if err := m.Unbind("not-exist", ""); err == nil {
 		t.Fatal("解绑不存在的设备应报错")
 	}
 }
@@ -96,7 +96,7 @@ func TestPersistence(t *testing.T) {
 	if m2.IsBound("dev-persist") {
 		t.Fatal("重启后仍应为待绑定")
 	}
-	list, _ := m2.List()
+	list, _ := m2.List("")
 	if len(list) != 1 || list[0].DeviceID != "dev-persist" {
 		t.Fatalf("重启后设备记录丢失: %+v", list)
 	}

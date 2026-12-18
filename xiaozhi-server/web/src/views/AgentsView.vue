@@ -248,12 +248,12 @@ onMounted(load)
           <div class="field">
             <label>使用 LLM 模型 <span class="hint">已接入渠道</span></label>
             <select v-model="form.llm_channel" class="input">
-              <option value="">全局默认（管理台 LLM 配置的主用渠道）</option>
+              <option value="">本账号默认（LLM 配置列表的第一个渠道）</option>
               <option v-for="c in llmChannels" :key="c.id" :value="c.id">
                 {{ c.name }} · {{ c.model }}
               </option>
             </select>
-            <div class="hint" style="margin-top:4px">选中的渠道会专门服务本智能体，不再走主备切换；留空则用全局默认。</div>
+            <div class="hint" style="margin-top:4px">选中的渠道会专门服务本智能体；留空则使用本账号 LLM 配置列表中的第一个渠道。</div>
           </div>
           <div class="field">
             <label>TTS 方案 <span class="hint">引擎/模型</span></label>

@@ -80,6 +80,45 @@ async function logout() {
   }
 }
 
+// ---- 账号：当前用户名 + 修改密码 ----
+const username = ref('')
+const showPwd = ref(false)
+const pwdOld = ref('')
+const pwdNew = ref('')
+const pwdConfirm = ref('')
+const pwdMsg = ref('')
+const pwdBusy = ref(false)
+
+onMounted(async () => {
+  try {
+    const p = await api.profile()
+    username.value = p.user?.username || ''
+  } catch (e) { /* 忽略：401 时 api 已跳转登录 */ }
+})
+
+async function changePassword() {
+  pwdMsg.value = ''
+  if (pwdNew.value !== pwdConfirm.value) {
+    pwdMsg.value = '两次输入的新密码不一致'
+    return
+  }
+  if (pwdNew.value.length < 6) {
+    pwdMsg.value = '新密码至少 6 位'
+    return
+  }
+  pwdBusy.value = true
+  try {
+    await api.changePassword(pwdOld.value, pwdNew.value)
+    showPwd.value = false
+    pwdOld.value = pwdNew.value = pwdConfirm.value = ''
+    alert('密码已修改')
+  } catch (e) {
+    pwdMsg.value = e.message || '修改失败'
+  } finally {
+    pwdBusy.value = false
+  }
+}
+
 let timer = null
 onMounted(() => {
   window.addEventListener('popstate', onPopState)
@@ -126,11 +165,31 @@ onUnmounted(() => {
             <span class="dot" :class="state.connected ? 'on' : 'err'"></span>
             <span>{{ state.connected ? '服务在线 · 实时' : '服务未连接' }}</span>
           </div>
+          <span class="whoami" v-if="username">{{ username }}</span>
+          <button class="pwd-btn" type="button" @click="showPwd = true">修改密码</button>
           <button class="logout" type="button" @click="logout">退出登录</button>
         </div>
       </header>
       <div class="content">
         <component :is="currentComp" class="page" />
+      </div>
+    </div>
+
+    <!-- 修改密码弹窗 -->
+    <div v-if="showPwd" class="modal-mask" @click.self="showPwd = false">
+      <div class="modal">
+        <h2>修改密码</h2>
+        <label>原密码</label>
+        <input v-model="pwdOld" type="password" placeholder="请输入当前密码" />
+        <label>新密码</label>
+        <input v-model="pwdNew" type="password" placeholder="至少 6 位" />
+        <label>确认新密码</label>
+        <input v-model="pwdConfirm" type="password" placeholder="再次输入新密码" @keyup.enter="changePassword" />
+        <p v-if="pwdMsg" class="modal-err">{{ pwdMsg }}</p>
+        <div class="modal-actions">
+          <button type="button" @click="showPwd = false">取消</button>
+          <button type="button" class="primary" :disabled="pwdBusy" @click="changePassword">{{ pwdBusy ? '提交中...' : '确认修改' }}</button>
+        </div>
       </div>
     </div>
   </div>

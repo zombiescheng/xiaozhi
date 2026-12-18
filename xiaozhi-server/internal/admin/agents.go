@@ -24,16 +24,18 @@ func (s *Server) SetLLMPool(p *capability.LLMPool) *Server {
 // agentOptions GET /api/admin/agent-options —— 智能体编辑表单的可选项：
 // 已接入的 LLM 渠道、可选 TTS 方案、可勾选的功能。数据均来自运行时真实状态。
 func (s *Server) agentOptions(w http.ResponseWriter, r *http.Request) {
-	// LLM 渠道：来自当前配置（含 ID/名称/模型/供应商），前端据此下拉。
-	s.mu.RLock()
+	// LLM 渠道：来自当前账号的私有配置（含 ID/名称/模型/供应商），前端据此下拉。
+	llmCfg := s.cfg.Capabilities.LLM
+	if s.tenant != nil {
+		llmCfg = s.tenant.LLMConfig(ownerForRequest(r))
+	}
 	channels := make([]map[string]any, 0)
-	for _, ch := range s.cfg.Capabilities.LLM.Channels {
+	for _, ch := range llmCfg.Channels {
 		channels = append(channels, map[string]any{
 			"id": ch.ID, "name": ch.Name, "model": ch.Model,
 			"provider": ch.Provider, "is_mock": ch.IsMock(),
 		})
 	}
-	s.mu.RUnlock()
 
 	// TTS 方案：来自 Python TTS 服务注册表；不可达时给出兜底列表，保证表单可用。
 	engines := []map[string]any{
@@ -96,7 +98,7 @@ func (s *Server) agentsList(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, map[string]any{"agents": []any{}})
 		return
 	}
-	list, err := s.agents.List()
+	list, err := s.agents.List(ownerForRequest(r))
 	if err != nil {
 		writeJSON(w, map[string]any{"ok": false, "error": err.Error()})
 		return
@@ -111,7 +113,7 @@ func (s *Server) agentsDetail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := strings.TrimSpace(r.URL.Query().Get("id"))
-	a, err := s.agents.Get(id)
+	a, err := s.agents.Get(ownerForRequest(r), id)
 	if err != nil {
 		writeJSON(w, map[string]any{"ok": false, "error": err.Error()})
 		return
@@ -130,7 +132,7 @@ func (s *Server) agentsCreate(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, map[string]any{"ok": false, "error": "请求格式错误"})
 		return
 	}
-	a, err := s.agents.Create(in)
+	a, err := s.agents.Create(ownerForRequest(r), in)
 	if err != nil {
 		writeJSON(w, map[string]any{"ok": false, "error": err.Error()})
 		return
@@ -149,7 +151,7 @@ func (s *Server) agentsUpdate(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, map[string]any{"ok": false, "error": "请求格式错误"})
 		return
 	}
-	a, err := s.agents.Update(in)
+	a, err := s.agents.Update(ownerForRequest(r), in)
 	if err != nil {
 		writeJSON(w, map[string]any{"ok": false, "error": err.Error()})
 		return
@@ -170,7 +172,7 @@ func (s *Server) agentsDelete(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, map[string]any{"ok": false, "error": "请求格式错误"})
 		return
 	}
-	if err := s.agents.Delete(strings.TrimSpace(req.ID)); err != nil {
+	if err := s.agents.Delete(ownerForRequest(r), strings.TrimSpace(req.ID)); err != nil {
 		writeJSON(w, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
@@ -190,7 +192,7 @@ func (s *Server) agentsSetDefault(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, map[string]any{"ok": false, "error": "请求格式错误"})
 		return
 	}
-	if err := s.agents.SetDefault(strings.TrimSpace(req.ID)); err != nil {
+	if err := s.agents.SetDefault(ownerForRequest(r), strings.TrimSpace(req.ID)); err != nil {
 		writeJSON(w, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
@@ -215,7 +217,7 @@ func (s *Server) agentsBind(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, map[string]any{"ok": false, "error": "未选择设备"})
 		return
 	}
-	if err := s.agents.Bind(strings.TrimSpace(req.AgentID), req.DeviceIDs); err != nil {
+	if err := s.agents.Bind(ownerForRequest(r), strings.TrimSpace(req.AgentID), req.DeviceIDs); err != nil {
 		writeJSON(w, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
@@ -235,7 +237,7 @@ func (s *Server) agentsUnbind(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, map[string]any{"ok": false, "error": "请求格式错误"})
 		return
 	}
-	if err := s.agents.Unbind(req.DeviceIDs); err != nil {
+	if err := s.agents.Unbind(ownerForRequest(r), req.DeviceIDs); err != nil {
 		writeJSON(w, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
@@ -248,7 +250,7 @@ func (s *Server) agentsDeviceMap(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, map[string]any{"map": map[string]string{}})
 		return
 	}
-	m, err := s.agents.DeviceAgents()
+	m, err := s.agents.DeviceAgents(ownerForRequest(r))
 	if err != nil {
 		writeJSON(w, map[string]any{"ok": false, "error": err.Error()})
 		return

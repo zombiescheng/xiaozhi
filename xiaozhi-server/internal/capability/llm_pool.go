@@ -17,8 +17,9 @@ import (
 // 热更新：管理台保存 LLM 配置后调用 Reload，用新实例整体替换旧实例（旧实例 Close）。
 // 正在进行的对话持有旧接口引用，不受影响。
 type LLMPool struct {
-	mu   sync.RWMutex
-	llms map[string]LLM // channel ID -> 实例
+	mu      sync.RWMutex
+	llms    map[string]LLM // channel ID -> 实例
+	order   []string       // 构造配置顺序；去主备后第一个可用渠道即默认
 }
 
 // NewLLMPool 构造渠道池并初始化所有可用渠道。
@@ -32,6 +33,7 @@ func NewLLMPool(ctx context.Context, specs []LLMChannelSpec) *LLMPool {
 // Reload 用新配置重建所有渠道实例，替换并关闭旧实例。
 func (p *LLMPool) Reload(ctx context.Context, specs []LLMChannelSpec) {
 	next := make(map[string]LLM, len(specs))
+	order := make([]string, 0, len(specs))
 	for _, sp := range specs {
 		// 非 mock 渠道缺密钥时 BuildLLM 会失败；这里提前过滤并给出说明。
 		if sp.Protocol != "mock" && sp.APIKey == "" {
@@ -44,11 +46,13 @@ func (p *LLMPool) Reload(ctx context.Context, specs []LLMChannelSpec) {
 			continue
 		}
 		next[sp.ID] = llm
+		order = append(order, sp.ID)
 	}
 
 	p.mu.Lock()
 	old := p.llms
 	p.llms = next
+	p.order = order
 	p.mu.Unlock()
 
 	// 关闭旧实例（不影响已持有引用的进行中对话）。
@@ -74,15 +78,26 @@ func (p *LLMPool) Get(id string) (LLM, bool) {
 	return l, ok
 }
 
-// IDs 返回当前可用渠道 ID 列表（供校验/日志）。
+// IDs 返回当前可用渠道 ID 列表，按配置顺序（供默认渠道选择与界面展示）。
 func (p *LLMPool) IDs() []string {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
-	out := make([]string, 0, len(p.llms))
-	for id := range p.llms {
-		out = append(out, id)
+	out := make([]string, 0, len(p.order))
+	for _, id := range p.order {
+		if _, ok := p.llms[id]; ok {
+			out = append(out, id)
+		}
 	}
 	return out
+}
+
+// DefaultID 返回首个可用渠道 ID（去主备后作为账号默认）；无可用渠道返回空串。
+func (p *LLMPool) DefaultID() string {
+	ids := p.IDs()
+	if len(ids) == 0 {
+		return ""
+	}
+	return ids[0]
 }
 
 // Close 释放全部渠道实例。

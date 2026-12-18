@@ -189,7 +189,7 @@ func TestOTAActivationFlow(t *testing.T) {
 	}
 
 	// 绑定后 → /activate 200
-	if _, err := am.BindByCode(code); err != nil {
+	if _, err := am.BindByCode(code, "admin"); err != nil {
 		t.Fatal(err)
 	}
 	req3 := httptest.NewRequest(http.MethodPost, "/xiaozhi/ota/activate", bytes.NewBufferString(`{}`))

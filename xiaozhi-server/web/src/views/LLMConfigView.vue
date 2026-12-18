@@ -14,8 +14,6 @@ const protocolLabel = { openai: 'OpenAI 协议', anthropic: 'Anthropic 协议', 
 
 const view = ref(null)
 const channels = ref([])       // 草稿列表
-const primaryId = ref('')
-const backupId = ref('')
 const loading = ref(true)
 const saving = ref(false)
 const result = ref(null)       // 页面级保存结果 { ok, text }
@@ -35,15 +33,15 @@ const editor = reactive({
 const rowTesting = reactive({}) // channelId -> bool
 const rowResult = reactive({})  // channelId -> { ok, text }
 
+// 去主备：列表首个渠道即本账号默认渠道；具体用哪个由智能体决定。
+const defaultChannelId = computed(() => channels.value[0]?.id || '')
+const isDefault = (ch) => ch.id === defaultChannelId.value
+
 function snapshot() {
-  return JSON.stringify({
-    primary: primaryId.value,
-    backup: backupId.value,
-    channels: channels.value.map((c) => ({
-      id: c.id, name: c.name, provider: c.provider, protocol: c.protocol,
-      base_url: c.base_url, model: c.model, api_key: c.api_key || '',
-    })),
-  })
+  return JSON.stringify(channels.value.map((c) => ({
+    id: c.id, name: c.name, provider: c.provider, protocol: c.protocol,
+    base_url: c.base_url, model: c.model, api_key: c.api_key || '',
+  })))
 }
 const dirty = computed(() => !loading.value && snapshot() !== baseline.value)
 
@@ -56,8 +54,6 @@ function applyServer(v) {
     api_key_set: !!c.api_key_set,
     api_key_masked: c.api_key || '',
   }))
-  primaryId.value = v.primary || ''
-  backupId.value = v.backup || ''
   baseline.value = snapshot()
 }
 
@@ -72,25 +68,12 @@ async function load() {
   }
 }
 
-function roleOf(ch) {
-  if (ch.id === primaryId.value) return 'primary'
-  if (ch.id === backupId.value) return 'backup'
-  return ''
-}
-const primaryChannel = computed(() => channels.value.find((c) => c.id === primaryId.value) || null)
-const backupChannel = computed(() => channels.value.find((c) => c.id === backupId.value) || null)
-
-function setPrimary(ch) {
-  if (primaryId.value === ch.id) return
-  if (backupId.value === ch.id) backupId.value = ''
-  primaryId.value = ch.id
-  result.value = null
-  scheduleAutoSave()
-}
-
-function toggleBackup(ch) {
-  if (primaryId.value === ch.id) return
-  backupId.value = backupId.value === ch.id ? '' : ch.id
+function makeDefault(ch, idx) {
+  if (idx <= 0) return
+  const next = channels.value.slice()
+  const [item] = next.splice(idx, 1)
+  next.unshift(item)
+  channels.value = next
   result.value = null
   scheduleAutoSave()
 }
@@ -197,7 +180,6 @@ function confirmEditor() {
       api_key_set: !!key,
       api_key_masked: key ? maskKey(key) : '',
     })
-    if (!primaryId.value) primaryId.value = data.id // 第一个渠道默认设为主用
   }
   editorOpen.value = false
   result.value = null
@@ -207,8 +189,6 @@ function confirmEditor() {
 function removeChannel(ch, idx) {
   if (!window.confirm(`确定删除渠道「${ch.name}」吗？`)) return
   channels.value.splice(idx, 1)
-  if (primaryId.value === ch.id) primaryId.value = channels.value[0]?.id || ''
-  if (backupId.value === ch.id) backupId.value = ''
   delete rowResult[ch.id]
   delete rowTesting[ch.id]
   if (editorOpen.value) editorOpen.value = false
@@ -280,28 +260,23 @@ async function save() {
     result.value = { ok: false, text: '请至少添加一个渠道' }
     return
   }
-  if (!primaryChannel.value) {
-    result.value = { ok: false, text: '必须指定一个主用渠道（必选）' }
-    return
-  }
   saving.value = true
   try {
+    // 去主备：只提交渠道清单；用哪个 LLM 由智能体选择（未选则用首个渠道）。
     const r = await api.llmSave({
-      primary: primaryId.value,
-      backup: backupId.value || '',
       channels: channels.value.map((c) => ({
         id: c.id, name: c.name, provider: c.provider, protocol: c.protocol,
         base_url: c.base_url, model: c.model, api_key: c.api_key || '',
       })),
     })
-    if (r.ok) {
-      for (const k of Object.keys(rowResult)) delete rowResult[k]
-      await load() // 成功静默：load 内部已清 result，不再弹绿色成功提示
-    } else {
+    if (r.ok === false) {
       result.value = { ok: false, text: r.error || '保存失败' }
+      return
     }
+    baseline.value = snapshot()
+    result.value = { ok: true, text: `已保存 ${r.channels ?? channels.value.length} 个渠道，配置仅对本账号生效` }
   } catch (e) {
-    result.value = { ok: false, text: String(e) }
+    result.value = { ok: false, text: '保存失败：' + e.message }
   } finally {
     saving.value = false
   }
@@ -312,66 +287,40 @@ onMounted(load)
 
 <template>
   <div class="page">
-    <!-- 主备槽位与运行状态 -->
+    <!-- 账号级说明 -->
     <div class="card panel">
-      <h2>LLM 多渠道路由 <span class="tag">主用必选 · 备用可选 · 修改后自动保存生效</span></h2>
-
-      <div class="slots">
-        <div class="slot primary">
-          <div class="slot-label">主用 <span class="req">必选</span></div>
-          <template v-if="primaryChannel">
-            <div class="slot-name">{{ primaryChannel.name }}</div>
-            <div class="slot-meta">
-              {{ providerLabel[primaryChannel.provider] || primaryChannel.provider }}
-              · {{ protocolLabel[primaryChannel.protocol] || primaryChannel.protocol }}
-            </div>
-            <div class="slot-meta mono">{{ primaryChannel.model || '-' }}</div>
-          </template>
-          <div v-else class="slot-empty">未选择（保存前必须指定）</div>
+      <h2>LLM 渠道配置 <span class="tag">按账号隔离 · 修改后立即生效</span></h2>
+      <div class="summary">
+        <div class="summary-item">
+          <span class="summary-label">本账号默认渠道</span>
+          <b class="summary-value">{{ view?.running || '未配置' }}</b>
         </div>
-
-        <div class="slot-arrow">
-          <span>失败自动切换</span>
-          <span class="arrow">→</span>
+        <div class="summary-item">
+          <span class="summary-label">配置范围</span>
+          <b class="summary-value">{{ view?.isolated ? '仅本账号可见（独立隔离）' : '全局配置' }}</b>
         </div>
-
-        <div class="slot backup" :class="{ off: !backupChannel }">
-          <div class="slot-label">备用 <span class="opt">可选</span></div>
-          <template v-if="backupChannel">
-            <div class="slot-name">{{ backupChannel.name }}</div>
-            <div class="slot-meta">
-              {{ providerLabel[backupChannel.provider] || backupChannel.provider }}
-              · {{ protocolLabel[backupChannel.protocol] || backupChannel.protocol }}
-            </div>
-            <div class="slot-meta mono">{{ backupChannel.model || '-' }}</div>
-          </template>
-          <div v-else class="slot-empty">未设置（仅使用主用，不自动切换）</div>
+        <div class="summary-item">
+          <span class="summary-label">未保存修改</span>
+          <b class="summary-value" :class="{ changed: dirty }">{{ dirty ? '有' : '无' }}</b>
         </div>
       </div>
-
-      <div v-if="view?.runtime" class="runtime-bar">
-        <span class="pill on">运行中：主用 {{ view.runtime.primary }}</span>
-        <span class="pill" :class="view.runtime.backup ? 'on' : 'off'">备用 {{ view.runtime.backup || '未设置' }}</span>
-        <span v-if="view.runtime.fallback_count" class="cur-item">
-          已自动切换备用 <b>{{ view.runtime.fallback_count }}</b> 次
-          <template v-if="view.runtime.last_fallback_at">（最近 {{ view.runtime.last_fallback_at }}）</template>
-        </span>
-        <span v-else class="cur-item">尚未发生主用失败切换</span>
-        <span v-if="view.runtime.last_error" class="cur-item err-text">最近主用错误：{{ view.runtime.last_error }}</span>
-      </div>
-
       <div class="note" style="margin-top: 14px">
-        同一时间只能有一个<b>主用</b>（必选，必填）和一个<b>备用</b>（可选）。支持智谱 / DeepSeek / 通义千问以及自定义渠道，
-        自定义渠道可选 <b>OpenAI 协议</b>（<code>/chat/completions</code>）或 <b>Anthropic 协议</b>（<code>/v1/messages</code>）。
-        主用调用失败（网络错误、超时、非 2xx）时自动切换到备用重试一次；用户主动打断不会切换。
+        这里只维护本账号可用的<b>渠道清单</b>，已废除主用 / 备用概念，也不会再做失败切换。
+        具体使用哪个 LLM 由<b>智能体</b>决定：在「智能体管理」中为智能体选择渠道；未指定时默认使用列表中的第一个渠道。
+        支持智谱 / DeepSeek / 通义千问以及自定义渠道，自定义渠道可选 <b>OpenAI 协议</b>（<code>/chat/completions</code>）或 <b>Anthropic 协议</b>（<code>/v1/messages</code>）。
       </div>
     </div>
 
     <!-- 渠道列表 -->
     <div class="card panel">
       <div class="head-row">
-        <h2>渠道列表 <span class="tag">{{ channels.length }} 个渠道</span></h2>
-        <button type="button" class="btn" @click="openAdd">＋ 添加渠道</button>
+        <h2>渠道列表 <span class="tag">{{ channels.length }} 个渠道 · 顺序即默认优先级</span></h2>
+        <div class="head-actions">
+          <button type="button" class="btn save-btn" :disabled="saving || loading || !dirty" @click="save">
+            {{ saving ? '保存中…' : '保存配置' }}
+          </button>
+          <button type="button" class="btn" @click="openAdd">＋ 添加渠道</button>
+        </div>
       </div>
 
       <!-- 新增 / 编辑面板 -->
@@ -450,7 +399,7 @@ onMounted(load)
             {{ editorBusy ? '测试中…' : '测试连接' }}
           </button>
           <button type="button" class="btn ghost" @click="editorOpen = false">取消</button>
-          <span class="hint-text">点「添加到列表 / 保存修改」后即自动写入配置并热切换，无需手动保存</span>
+          <span class="hint-text">点「添加到列表 / 保存修改」后即自动写入本账号配置，下一轮对话生效</span>
         </div>
 
         <div v-if="editError" class="result err"><b>✕</b> {{ editError }}</div>
@@ -462,7 +411,7 @@ onMounted(load)
       <div v-if="loading" class="note">正在读取 LLM 配置…</div>
       <div v-else-if="!channels.length && !editorOpen" class="empty">
         <div class="big">◈</div>
-        还没有渠道，点击右上角「添加渠道」开始配置（至少需要一个主用渠道）
+        还没有渠道，点击右上角「添加渠道」开始配置（至少需要一个渠道）
       </div>
 
       <div class="channel-list">
@@ -470,16 +419,14 @@ onMounted(load)
           v-for="(ch, idx) in channels"
           :key="ch.id"
           class="channel"
-          :class="roleOf(ch)"
+          :class="{ default: isDefault(ch) }"
         >
           <div class="channel-main">
             <div class="channel-head">
               <b class="channel-name">{{ ch.name }}</b>
               <span class="pill soft">{{ providerLabel[ch.provider] || ch.provider }}</span>
               <span class="pill soft">{{ protocolLabel[ch.protocol] || ch.protocol }}</span>
-              <span v-if="roleOf(ch) === 'primary'" class="pill role-p">主用</span>
-              <span v-else-if="roleOf(ch) === 'backup'" class="pill role-b">备用</span>
-              <span v-else class="pill off">未启用</span>
+              <span v-if="isDefault(ch)" class="pill role-d">默认</span>
             </div>
             <div class="channel-meta">
               <span><b>模型</b> {{ ch.model || '-' }}</span>
@@ -494,16 +441,10 @@ onMounted(load)
             <button
               type="button"
               class="btn small"
-              :disabled="roleOf(ch) === 'primary'"
-              @click="setPrimary(ch)"
-            >{{ roleOf(ch) === 'primary' ? '当前主用' : '设为主用' }}</button>
-            <button
-              type="button"
-              class="btn small ghost"
-              :disabled="roleOf(ch) === 'primary'"
-              :title="roleOf(ch) === 'primary' ? '主用渠道不能同时设为备用' : ''"
-              @click="toggleBackup(ch)"
-            >{{ roleOf(ch) === 'backup' ? '取消备用' : '设为备用' }}</button>
+              :disabled="idx === 0"
+              :title="idx === 0 ? '列表首个渠道即本账号默认渠道' : '移到列表首位，作为默认渠道'"
+              @click="makeDefault(ch, idx)"
+            >{{ isDefault(ch) ? '当前默认' : '设为默认' }}</button>
             <button
               type="button"
               class="btn small ghost"
@@ -517,14 +458,13 @@ onMounted(load)
       </div>
 
       <div v-if="saving" class="result saving-tip"><b>●</b> 正在自动保存…</div>
-
-      <div v-if="result && !result.ok" class="result err">
-        <b>✕</b> {{ result.text }}
+      <div v-else-if="result" class="result" :class="result.ok ? 'ok' : 'err'">
+        <b>{{ result.ok ? '✓' : '✕' }}</b> {{ result.text }}
       </div>
 
       <div class="note">
-        <b>说明：</b>渠道配置与 Key 保存在本地 <code>config.yaml</code> 的 <code>capabilities.llm</code> 下，管理台只显示脱敏值。
-        任何修改（新增 / 编辑 / 删除渠道、切换主备）都会自动保存并热替换路由，下一轮对话即生效，无需重启。
+        <b>说明：</b>渠道配置与 Key 保存在本账号独立的数据空间中，其他账号不可见、不可改。
+        任何修改（新增 / 编辑 / 删除 / 调整默认顺序）都会自动保存并即时重建本账号的渠道池。
         「测试连接」会用当前表单参数真实请求一次，不会改动运行中的配置。
       </div>
     </div>
@@ -534,35 +474,18 @@ onMounted(load)
 <style scoped>
 .head-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 16px; }
 .head-row h2 { margin: 0; }
+.head-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.save-btn { background: #0f9d6e; }
+.save-btn:hover { background: #0b8660; }
 
-.slots { display: flex; align-items: stretch; gap: 12px; flex-wrap: wrap; }
-.slot {
-  flex: 1 1 240px; min-width: 220px; border: 1px solid var(--line); border-radius: 10px;
-  padding: 13px 15px; background: #f8fafc;
+.summary { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 14px; }
+.summary-item {
+  flex: 1 1 180px; min-width: 160px; border: 1px solid var(--line); border-radius: 10px;
+  padding: 11px 14px; background: #f8fafc;
 }
-.slot.primary { border-color: #bfdbfe; background: #f5f9ff; }
-.slot.backup.off { border-style: dashed; }
-.slot-label { font-size: 11.5px; font-weight: 650; color: var(--muted); letter-spacing: .3px; margin-bottom: 6px; }
-.slot-label .req { color: #dc2626; font-weight: 600; margin-left: 4px; }
-.slot-label .opt { color: #6b7280; font-weight: 500; margin-left: 4px; }
-.slot-name { font-size: 15px; font-weight: 700; color: var(--ink); }
-.slot-meta { font-size: 12px; color: var(--muted); margin-top: 2px; }
-.slot-meta.mono { font-family: "SF Mono", Consolas, monospace; }
-.slot-empty { font-size: 12.5px; color: #9ca3af; padding: 6px 0; }
-.slot-arrow {
-  display: flex; flex-direction: column; align-items: center; justify-content: center;
-  gap: 2px; font-size: 10.5px; color: #9ca3af; min-width: 74px;
-}
-.slot-arrow .arrow { font-size: 18px; color: var(--brand); line-height: 1; }
-
-.runtime-bar {
-  display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px;
-  background: #f8fafc; border: 1px solid var(--line); border-radius: 9px;
-  padding: 10px 13px; margin-top: 14px; font-size: 12.5px;
-}
-.cur-item { color: var(--muted); }
-.cur-item b { color: var(--ink); }
-.err-text { color: #b91c1c; word-break: break-all; }
+.summary-label { display: block; font-size: 11.5px; color: var(--muted); margin-bottom: 5px; }
+.summary-value { font-size: 14px; color: var(--ink); }
+.summary-value.changed { color: #b45309; }
 
 .editor {
   border: 1px solid #bfdbfe; background: #f8fbff; border-radius: 11px;
@@ -618,8 +541,7 @@ onMounted(load)
   gap: 10px 16px; border: 1px solid var(--line); border-radius: 10px;
   padding: 13px 15px; background: #fff;
 }
-.channel.primary { border-left: 3px solid #2563eb; background: #f8fbff; }
-.channel.backup { border-left: 3px solid #d97706; }
+.channel.default { border-left: 3px solid #2563eb; background: #f8fbff; }
 .channel-main { flex: 1 1 340px; min-width: 0; }
 .channel-head { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; }
 .channel-name { font-size: 14px; font-weight: 700; color: var(--ink); }
@@ -632,8 +554,7 @@ onMounted(load)
 .channel-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 
 .pill.soft { background: #eef2f7; color: #475569; }
-.pill.role-p { background: #dbeafe; color: #1d4ed8; }
-.pill.role-b { background: #fef3c7; color: #b45309; }
+.pill.role-d { background: #dbeafe; color: #1d4ed8; }
 
 .result {
   margin-top: 11px; padding: 10px 12px; border-radius: 8px;

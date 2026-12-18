@@ -75,11 +75,20 @@ func (s *Server) weather(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (s *Server) weatherGet(w http.ResponseWriter, r *http.Request) {
+// currentWeather 返回当前账号的天气配置与运行时 holder（多租户隔离；未启用租户时回退全局）。
+func (s *Server) currentWeather(r *http.Request) (weather.Config, *tool.ProviderHolder) {
+	if s.tenant != nil {
+		owner := ownerForRequest(r)
+		return s.tenant.WeatherConfig(owner), s.tenant.WeatherFor(owner)
+	}
 	s.mu.RLock()
-	cfg := s.weatherCfg
-	running := s.weatherHolder != nil && s.weatherHolder.Get() != nil
-	s.mu.RUnlock()
+	defer s.mu.RUnlock()
+	return s.weatherCfg, s.weatherHolder
+}
+
+func (s *Server) weatherGet(w http.ResponseWriter, r *http.Request) {
+	cfg, holder := s.currentWeather(r)
+	running := holder != nil && holder.Get() != nil
 	key := cfg.APIKey
 	if key == "" && cfg.APIKeyEnv != "" {
 		key = os.Getenv(cfg.APIKeyEnv)
@@ -107,10 +116,7 @@ func (s *Server) weatherSave(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, map[string]any{"ok": false, "error": "请求格式错误: " + err.Error()})
 		return
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	cur := s.weatherCfg
+	cur, _ := s.currentWeather(r)
 	next := cur
 	next.Provider = firstNonEmpty(req.Provider, cur.Provider)
 	next.APIHost = firstNonEmpty(req.APIHost, cur.APIHost)
@@ -141,21 +147,31 @@ func (s *Server) weatherSave(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 落盘时敏感字段留空会沿用旧值，避免脱敏回显覆盖真实密钥。
-	saved := config.WeatherConfig{
-		Provider: next.Provider, APIHost: next.APIHost, APIKey: req.APIKey,
-		APIKeyEnv: next.APIKeyEnv, Auth: next.Auth, KeyID: next.KeyID,
-		DeveloperID: next.DeveloperID, ProjectID: next.ProjectID,
-		PrivateKey: req.PrivateKey, DefaultCity: next.DefaultCity, Timezone: next.Timezone,
+	if s.tenant != nil {
+		// 多租户：保存到当前账号私有配置并重建其 provider。
+		if err := s.tenant.SaveWeatherConfig(ownerForRequest(r), next); err != nil {
+			writeJSON(w, map[string]any{"ok": false, "error": "保存配置失败: " + err.Error()})
+			return
+		}
+	} else {
+		// 单账号兼容：落盘到配置文件。敏感字段留空沿用旧值。
+		saved := config.WeatherConfig{
+			Provider: next.Provider, APIHost: next.APIHost, APIKey: req.APIKey,
+			APIKeyEnv: next.APIKeyEnv, Auth: next.Auth, KeyID: next.KeyID,
+			DeveloperID: next.DeveloperID, ProjectID: next.ProjectID,
+			PrivateKey: req.PrivateKey, DefaultCity: next.DefaultCity, Timezone: next.Timezone,
+		}
+		if err := config.UpdateWeather(s.cfgPath, saved); err != nil {
+			writeJSON(w, map[string]any{"ok": false, "error": "保存配置失败: " + err.Error()})
+			return
+		}
+		s.mu.Lock()
+		if s.weatherHolder != nil {
+			s.weatherHolder.Swap(p)
+		}
+		s.weatherCfg = next
+		s.mu.Unlock()
 	}
-	if err := config.UpdateWeather(s.cfgPath, saved); err != nil {
-		writeJSON(w, map[string]any{"ok": false, "error": "保存配置失败: " + err.Error()})
-		return
-	}
-	if s.weatherHolder != nil {
-		s.weatherHolder.Swap(p)
-	}
-	s.weatherCfg = next
 	writeJSON(w, map[string]any{
 		"ok": true, "message": "已保存并立即生效（无需重启）",
 		"running": true, "api_key": maskKey(next.EffectiveKey()),
@@ -172,17 +188,18 @@ func (s *Server) weatherTest(w http.ResponseWriter, r *http.Request) {
 		City string `json:"city"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&req)
+	cfg, holder := s.currentWeather(r)
 	city := strings.TrimSpace(req.City)
 	if city == "" {
-		city = s.weatherCfg.DefaultCity
+		city = cfg.DefaultCity
 	}
 	if city == "" {
 		city = "北京"
 	}
 
 	p := weather.WeatherProvider(nil)
-	if s.weatherHolder != nil {
-		p = s.weatherHolder.Get()
+	if holder != nil {
+		p = holder.Get()
 	}
 	if p == nil {
 		writeJSON(w, map[string]any{"ok": false, "error": "天气 provider 未就绪，请先在上方保存配置"})

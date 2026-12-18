@@ -27,9 +27,16 @@ type Sender interface {
 }
 
 // Pipeline 对话编排器。
+// TenantLLM 多租户 LLM 解析器：按账号返回专属渠道池。
+// 由 tenant.Runtime 实现，用接口解耦避免 pipeline ↔ tenant 循环依赖。
+type TenantLLM interface {
+	LLMPoolFor(ownerID string) *capability.LLMPool
+}
+
 type Pipeline struct {
 	caps        *capability.Registry
 	tools       *tool.Registry
+	tenant      TenantLLM           // 多租户 LLM 解析器；nil 时回退全局 llmPool/路由
 	llmPool     *capability.LLMPool // 智能体可选 LLM 渠道池；nil 时始终用全局路由
 	codec       audio.Codec
 	sender      Sender
@@ -104,6 +111,12 @@ func (p *Pipeline) SetLLMPool(pool *capability.LLMPool) *Pipeline {
 	return p
 }
 
+// SetTenant 注入多租户 LLM 解析器。注入后 llmFor 按会话归属账号取专属渠道池。
+func (p *Pipeline) SetTenant(t TenantLLM) *Pipeline {
+	p.tenant = t
+	return p
+}
+
 // SetMusicAudio 注入音乐转码能力。nil 表示不支持点歌出声（只下发 play_url）。
 func (p *Pipeline) SetMusicAudio(m capability.MusicAudio) *Pipeline {
 	p.musicAudio = m
@@ -134,14 +147,31 @@ func (p *Pipeline) WithSender(sender Sender) *Pipeline {
 func (p *Pipeline) asr() (capability.ASR, error) { return p.caps.GetASR() }
 func (p *Pipeline) tts() (capability.TTS, error) { return p.caps.GetTTS() }
 
-// llmFor 按智能体选择的渠道返回 LLM；未指定/渠道不可用时回退全局路由（原主备）。
+// llmFor 按「会话归属账号 → 该账号的渠道池 → 智能体选择的渠道」返回 LLM。
+// 多租户下每个账号有独立渠道池；未注入租户解析器时用全局池（向后兼容）。
+// 智能体未指定渠道时，用该账号渠道池的第一个可用渠道；仍不可用才回退全局路由。
 func (p *Pipeline) llmFor(sess *session.Context) (capability.LLM, error) {
 	ag := sess.GetAgent()
-	if p.llmPool != nil && ag.LLMChannel != "" {
-		if l, ok := p.llmPool.Get(ag.LLMChannel); ok {
-			return l, nil
+	pool := p.llmPool
+	owner := sess.GetOwner()
+	if p.tenant != nil {
+		if tp := p.tenant.LLMPoolFor(owner); tp != nil {
+			pool = tp
 		}
-		log.Printf("[pipeline] 会话 %s 智能体指定渠道 %s 不可用，回退全局默认", sess.SessionID, ag.LLMChannel)
+	}
+	if pool != nil {
+		if ag.LLMChannel != "" {
+			if l, ok := pool.Get(ag.LLMChannel); ok {
+				return l, nil
+			}
+			log.Printf("[pipeline] 会话 %s 账号 %s 的渠道 %s 不可用，尝试默认渠道", sess.SessionID, owner, ag.LLMChannel)
+		}
+		// 未指定渠道：取该账号第一个可用渠道（多租户去主备后，"默认"即首个渠道）。
+		if def := pool.DefaultID(); def != "" {
+			if l, ok := pool.Get(def); ok {
+				return l, nil
+			}
+		}
 	}
 	return p.caps.GetLLM()
 }

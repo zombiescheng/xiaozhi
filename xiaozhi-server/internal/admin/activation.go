@@ -20,7 +20,11 @@ func (s *Server) activationInfo(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, map[string]any{"message": "", "devices": []any{}})
 		return
 	}
-	devices, err := s.activation.List()
+	owner := ""
+	if !isAdminRequest(r) {
+		owner = ownerForRequest(r)
+	}
+	devices, err := s.activation.List(owner)
 	if err != nil {
 		writeJSON(w, map[string]any{"ok": false, "error": err.Error()})
 		return
@@ -44,7 +48,7 @@ func (s *Server) activationBind(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, map[string]any{"ok": false, "error": "请求格式错误"})
 		return
 	}
-	deviceID, err := s.activation.BindByCode(strings.TrimSpace(req.Code))
+	deviceID, err := s.activation.BindByCode(strings.TrimSpace(req.Code), ownerForRequest(r))
 	if err != nil {
 		writeJSON(w, map[string]any{"ok": false, "error": err.Error()})
 		return
@@ -65,7 +69,7 @@ func (s *Server) activationUnbind(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, map[string]any{"ok": false, "error": "请求格式错误"})
 		return
 	}
-	if err := s.activation.Unbind(strings.TrimSpace(req.DeviceID)); err != nil {
+	if err := s.activation.Unbind(strings.TrimSpace(req.DeviceID), ownerForRequest(r)); err != nil {
 		writeJSON(w, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
@@ -85,7 +89,7 @@ func (s *Server) activationRegenerate(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, map[string]any{"ok": false, "error": "请求格式错误"})
 		return
 	}
-	code, err := s.activation.RegenerateCode(strings.TrimSpace(req.DeviceID))
+	code, err := s.activation.RegenerateCode(strings.TrimSpace(req.DeviceID), ownerForRequest(r))
 	if err != nil {
 		writeJSON(w, map[string]any{"ok": false, "error": err.Error()})
 		return

@@ -2,6 +2,7 @@
 package session
 
 import (
+	"strings"
 	"sync"
 	"time"
 )
@@ -13,6 +14,7 @@ type Context struct {
 	ClientID  string
 	DeviceID  string
 	SessionID string
+	OwnerID   string // 设备归属账号；多租户下决定 LLM/天气/音源用哪份配置
 	CreatedAt time.Time
 
 	// ===== S2 插槽字段 =====
@@ -96,9 +98,27 @@ func NewContext(deviceID, sessionID string) *Context {
 	return &Context{
 		DeviceID:  deviceID,
 		SessionID: sessionID,
+		OwnerID:   "admin",
 		CreatedAt: time.Now(),
 		State:     StateIdle,
 	}
+}
+
+// SetOwner WS 握手后写入设备归属账号（连接建立阶段，单线程调用）。
+func (c *Context) SetOwner(ownerID string) {
+	if strings.TrimSpace(ownerID) == "" {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.OwnerID = ownerID
+}
+
+// GetOwner 返回设备归属账号，供 pipeline 与工具按账号选能力。
+func (c *Context) GetOwner() string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.OwnerID
 }
 
 // SetSpeaker 供声纹插件或未来其他身份来源写入（S2 的"插口"）。

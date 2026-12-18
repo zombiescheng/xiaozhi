@@ -14,8 +14,9 @@ import (
 // weatherTool 天气查询：城市名走 provider.Search，缺城市时用 IP 定位兜底，
 // 结果拼成适合 TTS 播报的口语化文案回灌 LLM。
 type weatherTool struct {
-	holder  *ProviderHolder
-	locator *weather.IPLocator
+	holder   *ProviderHolder
+	locator  *weather.IPLocator
+	resolver func(ownerID string) *ProviderHolder // 多租户：按会话归属账号取专属 provider
 }
 
 // ProviderHolder 是可热替换的 provider 容器。后台改配置后替换内部实例，
@@ -61,6 +62,15 @@ func NewWeatherToolAlways(holder *ProviderHolder, locator *weather.IPLocator) To
 	return &weatherTool{holder: holder, locator: locator}
 }
 
+// NewWeatherToolTenant 构造租户感知天气工具：按会话归属账号取专属 provider。
+// resolver 为 nil 时回退到传入的 holder（兼容单账号/测试）。
+func NewWeatherToolTenant(holder *ProviderHolder, locator *weather.IPLocator, resolver func(ownerID string) *ProviderHolder) Tool {
+	if holder == nil {
+		holder = NewProviderHolder(nil)
+	}
+	return &weatherTool{holder: holder, locator: locator, resolver: resolver}
+}
+
 func (t *weatherTool) Name() string { return "get_weather" }
 func (t *weatherTool) Description() string {
 	return "查询某个城市当前的天气情况（温度、天气现象、风力湿度，可含未来三天预报）。" +
@@ -88,9 +98,15 @@ func (t *weatherTool) Execute(ctx context.Context, args map[string]any, sess *se
 	city, _ := args["city"].(string)
 	city = strings.TrimSpace(city)
 	withForecast, _ := args["forecast"].(bool)
-	provider := t.holder.Get()
+	holder := t.holder
+	if t.resolver != nil && sess != nil {
+		if h := t.resolver(sess.GetOwner()); h != nil {
+			holder = h
+		}
+	}
+	provider := holder.Get()
 	if provider == nil {
-		return Result{Content: "天气服务尚未配置，请在后台填写天气数据源。", IsError: true}, nil
+		return Result{Content: "天气服务尚未配置，请在当前账号的后台填写天气数据源。", IsError: true}, nil
 	}
 
 	var loc weather.Location

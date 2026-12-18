@@ -43,10 +43,10 @@ function implLabel(name) {
     </div>
 
     <div class="card panel">
-      <h2>LLM 渠道与主备 <span class="tag">独立页面</span></h2>
+      <h2>LLM 渠道配置 <span class="tag">独立页面</span></h2>
       <div class="note" style="margin-top:0">
         云端 LLM 的渠道管理（智谱 / DeepSeek / 通义千问 / 自定义 OpenAI 与 Anthropic 协议）已独立为
-        <b>「LLM 配置」</b>页：可配置多个渠道，并指定唯一一个主用（必选）与最多一个备用（可选），主用失败时自动切换备用，保存后立即生效。
+        <b>「LLM 配置」</b>页：按账号维护自己的渠道清单，保存后立即生效；具体使用哪个渠道由智能体选择，未指定则用列表首个渠道。
       </div>
       <div style="margin-top:12px">
         <a href="#/llm" class="btn">前往 LLM 配置 →</a>

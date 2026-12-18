@@ -403,6 +403,57 @@ func (l LLMConfig) Validate() error {
 	return nil
 }
 
+// ValidateNoBackup 校验多渠道配置，但不引入主备概念：primary 仅作内部默认（首个渠道），
+// backup 被忽略。供多账号「去主备」配置页使用。
+func (l LLMConfig) ValidateNoBackup() error {
+	if len(l.Channels) == 0 {
+		return fmt.Errorf("请至少配置一个 LLM 渠道")
+	}
+	seen := make(map[string]bool, len(l.Channels))
+	for i := range l.Channels {
+		ch := &l.Channels[i]
+		switch ch.Provider {
+		case "zhipu", "deepseek", "qwen", "custom", "mock":
+		default:
+			return fmt.Errorf("渠道「%s」的供应商不受支持: %s", ch.Name, ch.Provider)
+		}
+		switch ch.Protocol {
+		case "openai", "anthropic", "mock":
+		default:
+			return fmt.Errorf("渠道「%s」的协议不受支持: %s", ch.Name, ch.Protocol)
+		}
+		if (ch.Provider == "mock") != (ch.Protocol == "mock") {
+			return fmt.Errorf("渠道「%s」的 Mock 类型与协议不匹配", ch.Name)
+		}
+		if ch.ID == "" || seen[ch.ID] {
+			return fmt.Errorf("渠道 ID 缺失或重复: %s", ch.ID)
+		}
+		seen[ch.ID] = true
+		if ch.IsMock() {
+			continue
+		}
+		if strings.TrimSpace(ch.BaseURL) == "" {
+			return fmt.Errorf("渠道「%s」缺少 Base URL", ch.Name)
+		}
+		if strings.TrimSpace(ch.Model) == "" {
+			return fmt.Errorf("渠道「%s」缺少模型名", ch.Name)
+		}
+		if strings.TrimSpace(ch.EffectiveKey()) == "" {
+			return fmt.Errorf("渠道「%s」缺少 API Key", ch.Name)
+		}
+	}
+	return nil
+}
+
+// NormalizeForSave 为「去主备」后的保存做规范化：清理旧字段、保证每个渠道有 ID 与默认值。
+// 多账号模式下主用渠道概念被移除——具体用哪个 LLM 由智能体选择的 channel 决定。
+func (l *LLMConfig) NormalizeForSave() {
+	// 复用 normalize 的渠道补齐逻辑，但它会设置 Primary；这里保存后清空主备字段。
+	l.normalize()
+	l.Primary = ""
+	l.Backup = ""
+}
+
 // AsMap 转成 capability.Config（map[string]any），供能力插件 Init 使用。
 // 同时把 api_key_env 指向的环境变量值解析为 api_key，插件不直接接触环境变量。
 func (p ProviderConfig) AsMap() map[string]any {

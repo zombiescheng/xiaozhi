@@ -12,17 +12,28 @@ import (
 
 	"github.com/local/xiaozhi-server/internal/music"
 	"github.com/local/xiaozhi-server/internal/musiccall"
+	"github.com/local/xiaozhi-server/internal/tenant"
 )
+
+// currentMusic 返回当前账号的音源 client 与配置（多租户隔离；未启用租户时回退全局）。
+func (s *Server) currentMusic(r *http.Request) (*music.Client, string, string, string) {
+	if s.tenant != nil {
+		client, cfg := s.tenant.MusicFor(ownerForRequest(r))
+		return client, cfg.SourceURL, cfg.Quality, cfg.PlayBaseURL
+	}
+	return s.musicClient, s.cfg.Music.SourceURL, s.cfg.Music.Quality, s.cfg.Music.PlayBaseURL
+}
 
 // musicStatus 音源服务状态 + 播放缓存数。
 func (s *Server) musicStatus(w http.ResponseWriter, r *http.Request) {
-	if s.musicClient == nil {
+	client, sourceURL, quality, playBase := s.currentMusic(r)
+	if client == nil {
 		writeJSON(w, map[string]any{"online": false, "configured": false})
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
-	h, err := s.musicClient.Health(ctx)
+	h, err := client.Health(ctx)
 	online := err == nil && h["ok"] == true
 	writeJSON(w, map[string]any{
 		"configured":   true,
@@ -30,11 +41,34 @@ func (s *Server) musicStatus(w http.ResponseWriter, r *http.Request) {
 		"health":       h,
 		"error":        errString(err),
 		"cache_count":  s.musicStore.Count(),
-		"source_url":   s.cfg.Music.SourceURL,
-		"quality":      s.cfg.Music.Quality,
-		"play_base":    s.cfg.Music.PlayBaseURL,
+		"source_url":   sourceURL,
+		"quality":      quality,
+		"play_base":    playBase,
 		"tool_enabled": contains(s.cfg.Tools.Enabled, "music_play"),
+		"isolated":     s.tenant != nil,
 	})
+}
+
+// musicConfigSave 保存当前账号的音源配置并即时生效。
+func (s *Server) musicConfigSave(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, map[string]any{"ok": false, "error": "需要 POST"})
+		return
+	}
+	var req tenant.MusicConfig
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, map[string]any{"ok": false, "error": "请求格式错误: " + err.Error()})
+		return
+	}
+	if s.tenant == nil {
+		writeJSON(w, map[string]any{"ok": false, "error": "多账号配置未启用"})
+		return
+	}
+	if err := s.tenant.SaveMusicConfig(ownerForRequest(r), req); err != nil {
+		writeJSON(w, map[string]any{"ok": false, "error": "保存失败: " + err.Error()})
+		return
+	}
+	writeJSON(w, map[string]any{"ok": true, "message": "已保存并立即生效"})
 }
 
 // musicSearch 从管理台测试音源搜索（GET ?keyword=）。
@@ -86,7 +120,8 @@ type musicPlayback struct {
 // 前端只访问 Go 后台（同源），Node 服务不直接暴露给浏览器。
 // 路径映射：/api/admin/music/sources[...] -> {source_url}/sources[...]
 func (s *Server) musicSourcesProxy(w http.ResponseWriter, r *http.Request) {
-	base := strings.TrimRight(s.cfg.Music.SourceURL, "/")
+	_, sourceURL, _, _ := s.currentMusic(r)
+	base := strings.TrimRight(sourceURL, "/")
 	if base == "" {
 		writeJSON(w, map[string]any{"ok": false, "error": "音源服务地址未配置"})
 		return
@@ -125,7 +160,8 @@ func (s *Server) musicSourcesProxy(w http.ResponseWriter, r *http.Request) {
 // musicSettingsProxy 把 /api/admin/music/settings 透传到 Node 音源服务的 /settings。
 // 前端只访问 Go 后台（同源），读写默认平台/音质偏好。
 func (s *Server) musicSettingsProxy(w http.ResponseWriter, r *http.Request) {
-	base := strings.TrimRight(s.cfg.Music.SourceURL, "/")
+	_, sourceURL, _, _ := s.currentMusic(r)
+	base := strings.TrimRight(sourceURL, "/")
 	if base == "" {
 		writeJSON(w, map[string]any{"ok": false, "error": "音源服务地址未配置"})
 		return

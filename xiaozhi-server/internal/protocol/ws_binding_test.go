@@ -91,7 +91,7 @@ func TestWSBindingEnforced(t *testing.T) {
 	if err != nil || code == "" {
 		t.Fatalf("报到登记失败: code=%q err=%v", code, err)
 	}
-	if _, err := am.BindByCode(code); err != nil {
+	if _, err := am.BindByCode(code, "admin"); err != nil {
 		t.Fatal(err)
 	}
 	conn, _, err := dialWS(t, url, boundID, nil)

@@ -3,7 +3,7 @@ package admin
 import "net/http"
 
 // LoginPage 是与管理台同源的独立登录页，无需构建前端即可随二进制发布。
-// 样式沿用管理台的深色卡片风格，全部资源内联，离线可用。
+// 支持多账号登录与新账号注册，全部资源内联，离线可用。
 func LoginPage() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
@@ -48,14 +48,14 @@ const loginPageHTML = `<!DOCTYPE html>
   }
   .card {
     position: relative; width: 100%; max-width: 420px;
-    padding: 38px 36px 30px;
+    padding: 34px 36px 26px;
     border: 1px solid rgba(142, 195, 224, .18);
     border-radius: 18px;
     background: linear-gradient(160deg, rgba(19, 42, 58, .94), rgba(11, 25, 36, .96));
     box-shadow: 0 24px 70px rgba(0, 0, 0, .45), inset 0 1px 0 rgba(255, 255, 255, .04);
     backdrop-filter: blur(12px);
   }
-  .brand { display: flex; align-items: center; gap: 13px; margin-bottom: 8px; }
+  .brand { display: flex; align-items: center; gap: 13px; margin-bottom: 6px; }
   .mark {
     width: 44px; height: 44px; flex: none; border-radius: 12px;
     display: flex; align-items: center; justify-content: center;
@@ -64,19 +64,22 @@ const loginPageHTML = `<!DOCTYPE html>
     box-shadow: 0 8px 22px rgba(25, 137, 168, .28);
   }
   h1 { font-size: 21px; margin: 0; letter-spacing: .5px; font-weight: 650; }
-  .sub { margin: 0 0 28px; font-size: 13px; color: #8ba9bb; line-height: 1.6; }
+  .sub { margin: 0 0 20px; font-size: 13px; color: #8ba9bb; line-height: 1.6; }
+  .tabs { display: flex; gap: 6px; margin-bottom: 20px; padding: 4px; border-radius: 10px; background: rgba(5,15,23,.55); }
+  .tabs button {
+    flex: 1; height: 36px; border: 0; border-radius: 7px; cursor: pointer;
+    font-size: 13px; color: #8ba9bb; background: transparent; transition: background .18s, color .18s;
+  }
+  .tabs button.active { color: #eafcff; background: linear-gradient(100deg, #1a6f8a, #175268); font-weight: 600; }
   label { display: block; font-size: 12px; color: #9ab6c7; margin: 0 0 8px; letter-spacing: .4px; }
-  .field { position: relative; margin-bottom: 18px; }
+  .field { position: relative; margin-bottom: 16px; }
   input[type=text], input[type=password] {
     width: 100%; height: 45px; padding: 0 14px;
     border: 1px solid rgba(142, 195, 224, .2); border-radius: 10px;
     background: rgba(5, 15, 23, .6); color: #e8f0f8; font-size: 14px;
     outline: none; transition: border-color .18s, box-shadow .18s;
   }
-  input:focus {
-    border-color: #2c9fc1;
-    box-shadow: 0 0 0 3px rgba(44, 159, 193, .16);
-  }
+  input:focus { border-color: #2c9fc1; box-shadow: 0 0 0 3px rgba(44, 159, 193, .16); }
   .toggle {
     position: absolute; right: 10px; top: 8px; height: 29px; padding: 0 8px;
     border: 0; border-radius: 7px; background: transparent;
@@ -94,49 +97,75 @@ const loginPageHTML = `<!DOCTYPE html>
   button.submit:hover { filter: brightness(1.12); }
   button.submit:active { transform: translateY(1px); }
   button.submit:disabled { opacity: .6; cursor: wait; }
-  .error {
-    min-height: 18px; margin: 12px 0 0; font-size: 12px; color: #ff8f8f;
-  }
+  .error { min-height: 18px; margin: 12px 0 0; font-size: 12px; color: #ff8f8f; }
   .foot {
-    margin-top: 22px; padding-top: 18px;
+    margin-top: 18px; padding-top: 16px;
     border-top: 1px solid rgba(142, 195, 224, .12);
     font-size: 11px; line-height: 1.7; color: #6f8d9e;
   }
   .dot { display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: #3bb58a; margin-right: 7px; }
-  @media (max-width: 480px) { .card { padding: 30px 22px 24px; } }
+  @media (max-width: 480px) { .card { padding: 28px 22px 22px; } }
 </style>
 </head>
 <body>
-  <form class="card" id="loginForm" autocomplete="on">
+  <form class="card" id="authForm" autocomplete="on">
     <div class="brand">
       <div class="mark">智</div>
       <h1>小智管理台</h1>
     </div>
-    <p class="sub">登录后查看设备、链路与运行日志</p>
+    <p class="sub">每个账号独立管理自己的设备、智能体与配置</p>
+
+    <div class="tabs">
+      <button type="button" id="tabLogin" class="active">登录</button>
+      <button type="button" id="tabRegister">注册新账号</button>
+    </div>
 
     <div class="field">
       <label for="username">账号</label>
-      <input id="username" name="username" type="text" value="admin" autocomplete="username" spellcheck="false" readonly>
+      <input id="username" name="username" type="text" value="admin" autocomplete="username" spellcheck="false" required>
     </div>
     <div class="field">
       <label for="password">密码</label>
-      <input id="password" name="password" type="password" autocomplete="current-password" placeholder="请输入管理密码" required autofocus>
+      <input id="password" name="password" type="password" autocomplete="current-password" placeholder="请输入密码" required>
       <button class="toggle" type="button" id="toggle">显示</button>
+    </div>
+    <div class="field" id="confirmField" style="display:none">
+      <label for="confirm">确认密码</label>
+      <input id="confirm" name="confirm" type="password" autocomplete="new-password" placeholder="再次输入密码">
     </div>
     <button class="submit" type="submit" id="submit">登 录</button>
     <p class="error" id="error" role="alert"></p>
-    <div class="foot"><span class="dot"></span>本地服务验证 · 密码来自环境变量或 data/admin-password</div>
+    <div class="foot"><span class="dot"></span>本地服务验证 · 数据按账号隔离保存</div>
   </form>
 <script>
 (function () {
   var params = new URLSearchParams(location.search);
   var next = params.get('next') || '/';
   if (next.charAt(0) !== '/' || next.charAt(1) === '/' || next.indexOf('\\') !== -1 || next.indexOf('/login') === 0) next = '/';
-  var form = document.getElementById('loginForm');
+  var form = document.getElementById('authForm');
+  var user = document.getElementById('username');
   var pass = document.getElementById('password');
+  var confirm = document.getElementById('confirm');
+  var confirmField = document.getElementById('confirmField');
   var err = document.getElementById('error');
   var btn = document.getElementById('submit');
   var toggle = document.getElementById('toggle');
+  var tabLogin = document.getElementById('tabLogin');
+  var tabRegister = document.getElementById('tabRegister');
+  var mode = 'login';
+
+  function setMode(m) {
+    mode = m;
+    var reg = m === 'register';
+    tabLogin.classList.toggle('active', !reg);
+    tabRegister.classList.toggle('active', reg);
+    confirmField.style.display = reg ? '' : 'none';
+    btn.textContent = reg ? '注 册' : '登 录';
+    pass.autocomplete = reg ? 'new-password' : 'current-password';
+    err.textContent = '';
+  }
+  tabLogin.addEventListener('click', function () { setMode('login'); });
+  tabRegister.addEventListener('click', function () { setMode('register'); });
 
   toggle.addEventListener('click', function () {
     var show = pass.type === 'password';
@@ -148,13 +177,19 @@ const loginPageHTML = `<!DOCTYPE html>
   form.addEventListener('submit', function (e) {
     e.preventDefault();
     err.textContent = '';
+    var pw = pass.value;
+    if (mode === 'register' && pw !== confirm.value) {
+      err.textContent = '两次输入的密码不一致';
+      return;
+    }
     btn.disabled = true;
-    btn.textContent = '登录中...';
-    fetch('/api/admin/login', {
+    btn.textContent = mode === 'register' ? '注册中...' : '登录中...';
+    var endpoint = mode === 'register' ? '/api/admin/register' : '/api/admin/login';
+    fetch(endpoint, {
       method: 'POST',
       credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ username: 'admin', password: pass.value })
+      body: JSON.stringify({ username: user.value.trim(), password: pw })
     }).then(function (r) {
       return r.json().catch(function () { return {}; }).then(function (data) {
         return { ok: r.ok, data: data };
@@ -163,18 +198,18 @@ const loginPageHTML = `<!DOCTYPE html>
       if (res.ok) {
         location.replace(next);
       } else {
-        err.textContent = res.data.error || '登录失败，请重试';
+        err.textContent = res.data.error || '操作失败，请重试';
         btn.disabled = false;
-        btn.textContent = '登 录';
+        setMode(mode);
         pass.select();
       }
     }).catch(function () {
       err.textContent = '无法连接服务，请稍后再试';
       btn.disabled = false;
-      btn.textContent = '登 录';
+      setMode(mode);
     });
   });
-  pass.focus();
+  if (user.value === 'admin') user.focus(); else pass.focus();
 })();
 </script>
 </body>
