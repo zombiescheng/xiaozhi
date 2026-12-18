@@ -8,7 +8,6 @@ export const state = reactive({
   overview: null,
   devices: [],
   deviceCount: 0,
-  tools: [],
 })
 
 let loaded = new Set()
@@ -30,10 +29,6 @@ export async function refresh(page) {
       const d = await api.devices()
       state.devices = d.devices || []
       state.deviceCount = d.count || 0
-    },
-    tools: async () => {
-      const d = await api.tools()
-      state.tools = d.tools || []
     },
   }
   loaded.add(page)

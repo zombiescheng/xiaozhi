@@ -6,7 +6,6 @@ import OverviewView from './views/OverviewView.vue'
 import AgentsView from './views/AgentsView.vue'
 import DevicesView from './views/DevicesView.vue'
 import LLMConfigView from './views/LLMConfigView.vue'
-import ToolsView from './views/ToolsView.vue'
 import HistoryView from './views/HistoryView.vue'
 import LLMLogsView from './views/LLMLogsView.vue'
 import MusicHubView from './views/MusicHubView.vue'
@@ -21,7 +20,6 @@ const nav = [
   { key: 'agents', label: '智能体管理', icon: '✦', comp: AgentsView },
   { key: 'devices', label: '设备', icon: '▣', comp: DevicesView },
   { key: 'llm', label: 'LLM 配置', icon: '◈', comp: LLMConfigView },
-  { key: 'tools', label: '工具', icon: '⚒', comp: ToolsView },
   { key: 'history', label: '对话记录', icon: '◷', comp: HistoryView },
   { key: 'llmlogs', label: 'LLM 调用日志', icon: '⌁', comp: LLMLogsView },
   { key: 'music', label: '音源与音乐', icon: '♫', comp: MusicHubView },
@@ -52,7 +50,6 @@ const current = ref(pageFromHash())
 const currentComp = computed(() => visibleNav.value.find((n) => n.key === current.value)?.comp)
 const currentLabel = computed(() => visibleNav.value.find((n) => n.key === current.value)?.label || '')
 const devBadge = computed(() => state.devices?.length ?? 0)
-const toolBadge = computed(() => state.tools?.length ?? 0)
 
 function select(key) {
   if (key === 'overview' && !isAdmin.value) key = 'agents'
@@ -155,7 +152,6 @@ onUnmounted(() => {
           >
             <span class="ic">{{ n.icon }}</span>{{ n.label }}
             <span v-if="n.key === 'devices'" class="badge">{{ devBadge }}</span>
-            <span v-if="n.key === 'tools'" class="badge">{{ toolBadge }}</span>
             <span v-if="n.future" class="lock">M3</span>
           </a>
         </template>

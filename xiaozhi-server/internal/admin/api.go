@@ -90,7 +90,6 @@ func New(caps *capability.Registry, tools *tool.Registry, devices *protocol.Devi
 // Register 注册管理 API 路由。
 func (s *Server) Register(mux *http.ServeMux) {
 	mux.HandleFunc("/api/admin/overview", s.overview)
-	mux.HandleFunc("/api/admin/tools", s.toolsInfo)
 	mux.HandleFunc("/api/admin/devices", s.devicesInfo)
 	mux.HandleFunc("/api/admin/llm", s.llm)
 	mux.HandleFunc("/api/admin/llm/test", s.llmTest)
@@ -227,13 +226,6 @@ func (s *Server) overview(w http.ResponseWriter, r *http.Request) {
 func roundMB(b uint64) float64 {
 	// 保留两位小数，避免 <1MB 时被整数除法截断成 0
 	return float64(uint64(float64(b)/1024/1024*100)) / 100
-}
-
-// toolsInfo 已注册工具及 function_call 描述。
-func (s *Server) toolsInfo(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, map[string]any{
-		"tools": s.tools.Specs(),
-	})
 }
 
 // devicesInfo 在线设备实时快照。

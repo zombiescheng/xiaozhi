@@ -38,7 +38,6 @@ export const api = {
   changePassword: (old_password, new_password) => post('/api/admin/account/password', { old_password, new_password }),
   overview: () => get('/api/admin/overview'),
   devices: () => get('/api/admin/devices'),
-  tools: () => get('/api/admin/tools'),
   llm: () => get('/api/admin/llm'),
   llmTest: (data) => post('/api/admin/llm/test', data),
   llmSave: (data) => post('/api/admin/llm', data),
