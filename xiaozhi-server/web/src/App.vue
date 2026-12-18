@@ -7,12 +7,11 @@ import AgentsView from './views/AgentsView.vue'
 import DevicesView from './views/DevicesView.vue'
 import LLMConfigView from './views/LLMConfigView.vue'
 import HistoryView from './views/HistoryView.vue'
-import LLMLogsView from './views/LLMLogsView.vue'
 import MusicHubView from './views/MusicHubView.vue'
 import WeatherView from './views/WeatherView.vue'
 import NewsView from './views/NewsView.vue'
 import TTSView from './views/TTSView.vue'
-import LogsView from './views/LogsView.vue'
+import SystemLogsView from './views/SystemLogsView.vue'
 import TextChatView from './views/TextChatView.vue'
 
 const nav = [
@@ -21,13 +20,12 @@ const nav = [
   { key: 'devices', label: '设备', icon: '▣', comp: DevicesView },
   { key: 'llm', label: 'LLM 配置', icon: '◈', comp: LLMConfigView },
   { key: 'history', label: '对话记录', icon: '◷', comp: HistoryView },
-  { key: 'llmlogs', label: 'LLM 调用日志', icon: '⌁', comp: LLMLogsView },
   { key: 'music', label: '音源与音乐', icon: '♫', comp: MusicHubView },
   { key: 'weather', label: '天气与报时', icon: '☼', comp: WeatherView },
   { key: 'news', label: '新闻资讯', icon: '▤', comp: NewsView },
   { key: 'tts', label: '语音合成', icon: '◖', comp: TTSView },
   { key: 'textchat', label: '文字调试台', icon: '⌨', comp: TextChatView },
-  { key: 'logs', label: '运行日志', icon: '▤', comp: LogsView },
+  { key: 'syslogs', label: '系统日志', icon: '▤', comp: SystemLogsView },
 ]
 
 // 管理员标记由 /account/profile 回填；总览（含性能分析）仅管理员可见。
@@ -41,8 +39,9 @@ function allowedKeys() {
 function pageFromHash() {
   const m = location.hash.match(/^#\/?([A-Za-z0-9_-]+)/)
   let key = m && m[1]
-  // 兼容旧书签：原「自定义源管理」已并入「音源与音乐」
+  // 兼容旧书签：原「自定义源管理」已并入「音源与音乐」；原日志菜单已并入「系统日志」
   if (key === 'musicsources') key = 'music'
+  if (key === 'llmlogs' || key === 'logs') key = 'syslogs'
   return allowedKeys().includes(key) ? key : (isAdmin.value ? 'overview' : 'agents')
 }
 

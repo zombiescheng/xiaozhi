@@ -13,27 +13,16 @@ const cleanStreams = computed(() =>
 const stats = ref({ today: 0, today_ok: 0, today_fail: 0, success_rate: 0, total: 0, hot_songs: [], fail_reasons: {} })
 const summary = ref({ total: 0, enabled: 0, loaded: 0 })
 
-// ===== 标签页 =====
-const tab = ref('calls')
+// ===== 标签页（歌曲调用日志已并入「系统日志」）=====
+const tab = ref('test')
 const tabs = [
-  { key: 'calls', label: '调用日志', hint: '新增' },
   { key: 'test', label: '音源测试' },
   { key: 'sources', label: '音源配置' },
   { key: 'about', label: '链路说明' },
 ]
 
-// ===== 调用日志 =====
-const calls = ref([])
-const callTotal = ref(0)
-const callLimit = 20
-const callOffset = ref(0)
-const filterStatus = ref('')
-const filterDevice = ref('')
-const filterKeyword = ref('')
-const devices = ref([])
-const expanded = ref(new Set())
-const logLoading = ref(false)
-const previewId = ref('') // 正在试听的 stream_id
+// ===== 试听 =====
+const previewLoading = ref('')
 const audioUrl = ref('')
 const audioEl = ref(null)
 const msg = ref('')
@@ -45,83 +34,14 @@ function setMsg(text, type = 'info') {
   if (text) setTimeout(() => { if (msg.value === text) msg.value = '' }, 5000)
 }
 
-function fmtTime(t) {
-  if (!t) return '-'
-  const d = new Date(t)
-  const p = (n) => String(n).padStart(2, '0')
-  return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`
-}
-function fmtDur(ms) {
-  if (!ms && ms !== 0) return '-'
-  if (ms < 1000) return ms + 'ms'
-  return (ms / 1000).toFixed(1) + 's'
-}
-const FAIL_LABEL = {
-  empty_keyword: '空关键词',
-  search_error: '搜索失败',
-  no_result: '无结果',
-  resolve_failed: '解析失败',
-  tool_error: '工具异常',
-}
-function sourceLabel(sourceFrom, platform) {
-  const from = {
-    lx: '外部源', custom: '自定义源', netease: '网易官方',
-  }[sourceFrom]
-  const plat = (platform || '').toUpperCase()
-  if (from && plat) return `${from} · ${plat}`
-  return from || plat || '-'
-}
-
-async function loadCalls() {
-  logLoading.value = true
+// ===== 概览统计 =====
+async function loadStats() {
   try {
-    const params = new URLSearchParams()
-    if (filterStatus.value) params.set('status', filterStatus.value)
-    if (filterDevice.value) params.set('device', filterDevice.value)
-    if (filterKeyword.value.trim()) params.set('keyword', filterKeyword.value.trim())
-    params.set('limit', String(callLimit))
-    params.set('offset', String(callOffset.value))
-    const [list, st, dv] = await Promise.all([
-      api.musicCalls(params.toString()),
-      api.musicCallsStats(),
-      api.musicCallsDevices(),
-    ])
-    calls.value = list.records || []
-    callTotal.value = list.total || 0
-    stats.value = st || stats.value
-    devices.value = dv.devices || []
-  } catch (e) {
-    setMsg('加载调用日志失败：' + e.message, 'err')
-  } finally {
-    logLoading.value = false
-  }
+    const st = await api.musicCallsStats()
+    if (st) stats.value = st
+  } catch (e) { /* 统计失败不影响主功能 */ }
 }
 
-function applyFilter() {
-  callOffset.value = 0
-  expanded.value = new Set()
-  loadCalls()
-}
-function toggleExpand(id) {
-  const s = new Set(expanded.value)
-  s.has(id) ? s.delete(id) : s.add(id)
-  expanded.value = s
-}
-function clearCalls() {
-  if (!confirm('确定清空全部音乐调用日志？此操作不可撤销，且不影响对话记录。')) return
-  api.musicCallsClear().then(() => {
-    setMsg('已清空音乐调用日志', 'ok')
-    callOffset.value = 0
-    loadCalls()
-  }).catch((e) => setMsg('清空失败：' + e.message, 'err'))
-}
-
-// ===== 试听 =====
-// rec 支持三种来源：
-//   1) 调用日志行：{ stream_id, keyword, song, singer, platform }
-//   2) 音源测试搜索结果：{ info_key, songmid, id, name, singer, platform, source }
-//   3) 当前播放会话：调用处转成 { stream_id: p.id }
-const previewLoading = ref('')
 async function preview(rec) {
   if (!rec) return
   const mark = rec.info_key || rec.stream_id || rec.id || rec.keyword || ''
@@ -145,7 +65,6 @@ async function preview(rec) {
     })
     if (!r.ok) throw new Error(r.error || '试听失败')
     audioUrl.value = r.play_url
-    previewId.value = r.stream_id
     setTimeout(() => {
       if (audioEl.value) {
         audioEl.value.src = r.play_url
@@ -344,7 +263,7 @@ async function removeOne(id, name) {
 }
 
 onMounted(async () => {
-  await Promise.all([loadCalls(), loadSources(), loadSettings()])
+  await Promise.all([loadStats(), loadSources(), loadSettings()])
   try {
     const st = await api.musicStatus()
     status.value = st
@@ -405,104 +324,7 @@ onMounted(async () => {
       </div>
     </div>
 
-    <!-- ① 调用日志 -->
-    <div v-if="tab === 'calls'" class="card panel">
-      <div class="head-row">
-        <div>
-          <h2 style="margin:0">音乐工具调用日志 <span class="tag">服务端链路判定</span></h2>
-          <div class="sub" style="margin-top:4px">记录每次 music_play 调用：谁点了什么、播了哪首、成功还是失败。日志单独存储，不影响对话记录。</div>
-        </div>
-        <button class="btn danger" @click="clearCalls">清空日志</button>
-      </div>
-
-      <div class="mini-stats">
-        <div class="ms brand"><div class="k">今日调用</div><div class="v">{{ stats.today || 0 }}</div></div>
-        <div class="ms ok"><div class="k">成功</div><div class="v">{{ stats.today_ok || 0 }}</div></div>
-        <div class="ms bad"><div class="k">失败</div><div class="v">{{ stats.today_fail || 0 }}</div></div>
-        <div class="ms"><div class="k">热门歌曲</div><div class="v hot">
-          <span v-if="(stats.hot_songs || []).length">{{ stats.hot_songs.slice(0,3).map(s => s.song).join(' · ') }}</span>
-          <span v-else>-</span>
-        </div></div>
-      </div>
-
-      <div class="filters">
-        <select v-model="filterStatus" @change="applyFilter">
-          <option value="">全部状态</option><option value="ok">成功</option><option value="fail">失败</option>
-        </select>
-        <select v-model="filterDevice" @change="applyFilter">
-          <option value="">全部设备</option>
-          <option v-for="d in devices" :key="d" :value="d">{{ d }}</option>
-        </select>
-        <input v-model="filterKeyword" class="input grow" placeholder="搜索用户原话 / 歌曲 / 歌手" @keyup.enter="applyFilter" />
-        <button class="btn" @click="applyFilter">刷新</button>
-      </div>
-
-      <div v-if="logLoading" class="empty" style="padding:24px">加载中…</div>
-      <div v-else-if="calls.length === 0" class="empty" style="padding:30px">
-        <div style="font-size:24px;opacity:.4">♫</div>
-        <div class="sub" style="margin-top:8px">暂无调用日志。设备点歌后，这里会记录每次 music_play 的结果。</div>
-      </div>
-      <div v-else class="log-table-wrap">
-        <table>
-          <thead><tr>
-            <th>时间</th><th>设备</th><th>用户原话</th><th>播放歌曲</th><th>音源</th>
-            <th>结果</th><th>耗时</th><th></th>
-          </tr></thead>
-          <tbody>
-            <template v-for="c in calls" :key="c.id">
-              <tr>
-                <td class="nowrap">{{ fmtTime(c.time) }}</td>
-                <td>{{ c.device_id || '-' }}</td>
-                <td class="user-say" :title="c.user_text">{{ c.user_text || '-' }}</td>
-                <td>
-                  <template v-if="c.success"><b>{{ c.song }}</b> <span class="singer">{{ c.singer }}</span></template>
-                  <template v-else><span class="muted">未播放</span></template>
-                </td>
-                <td><span v-if="c.success" class="pill">{{ sourceLabel(c.source_from, c.platform) }}</span><span v-else class="muted">-</span></td>
-                <td>
-                  <span v-if="c.success" class="status ok">● 成功</span>
-                  <span v-else class="status fail">● 失败</span>
-                </td>
-                <td>{{ fmtDur(c.duration_ms) }}</td>
-                <td class="nowrap">
-                  <button v-if="c.success" class="detail-btn" :disabled="!!previewLoading" @click="preview(c)">
-                    {{ previewLoading === (c.stream_id || c.id) ? '试听中…' : '▶ 试听' }}
-                  </button>
-                  <button class="detail-btn" @click="toggleExpand(c.id)">{{ expanded.has(c.id) ? '收起' : '详情' }}</button>
-                </td>
-              </tr>
-              <tr v-if="expanded.has(c.id)" class="detail-row">
-                <td colspan="8">
-                  <div class="detail-grid">
-                    <div><div class="k">用户原话</div><div class="v">{{ c.user_text || '-' }}</div></div>
-                    <div><div class="k">识别关键词</div><div class="v">{{ c.keyword || '-' }}</div></div>
-                    <div><div class="k">命中歌曲</div><div class="v">{{ c.song ? c.song + (c.singer ? ' / ' + c.singer : '') : '-' }}</div></div>
-                    <div><div class="k">音源</div><div class="v">{{ sourceLabel(c.source_from, c.platform) }}</div></div>
-                    <div><div class="k">play_url</div><div class="v">{{ c.play_url || '—（未生成）' }}</div></div>
-                    <div><div class="k">耗时</div><div class="v">{{ fmtDur(c.duration_ms) }}</div></div>
-                    <div><div class="k">会话 ID</div><div class="v">{{ c.session_id || '-' }}</div></div>
-                    <div><div class="k">设备 ID</div><div class="v">{{ c.device_id || '-' }}</div></div>
-                  </div>
-                  <div v-if="!c.success" class="reason">
-                    ✕ {{ FAIL_LABEL[c.fail_reason] || c.fail_reason || '失败' }}<span v-if="c.error">：{{ c.error }}</span>
-                  </div>
-                  <div v-if="c.success && c.play_url" class="reason-ok">
-                    ✓ 服务端链路成功：已解析直链并下发 play_url
-                  </div>
-                </td>
-              </tr>
-            </template>
-          </tbody>
-        </table>
-      </div>
-      <div class="hint">
-        共 {{ callTotal }} 条 · 每页 {{ callLimit }} 条
-        <button class="detail-btn" :disabled="callOffset === 0" @click="callOffset = Math.max(0, callOffset - callLimit); loadCalls()">上一页</button>
-        <button class="detail-btn" :disabled="callOffset + callLimit >= callTotal" @click="callOffset += callLimit; loadCalls()">下一页</button>
-      </div>
-    </div>
-
-    <!-- ② 音源测试 -->
+    <!-- ① 音源测试 -->
     <div v-if="tab === 'test'" class="grid2">
       <div class="card panel">
         <h2>音源搜索测试 <span class="tag">实时</span></h2>
