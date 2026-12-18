@@ -48,6 +48,12 @@ type TTS interface {
 	Synthesize(ctx context.Context, text string) (<-chan []byte, error)
 }
 
+// VoiceTTS 可选能力：单次合成可指定音色，用于「智能体音色」覆盖全局默认。
+// 不支持的实现（如 MockTTS）只需实现基础 TTS，pipeline 会自动回退。
+type VoiceTTS interface {
+	SynthesizeWithVoice(ctx context.Context, text, voice string) (<-chan []byte, error)
+}
+
 // Voiceprint：PCM → 说话人 ID。M1/M2 只定义，不实现。
 type Voiceprint interface {
 	Capability

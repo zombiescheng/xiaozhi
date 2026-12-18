@@ -27,8 +27,36 @@ type Context struct {
 	// 此时下游回退到配置里的固定地址。每个连接独立，天然支持内外网并存。
 	AdvertisedBase string
 
+	// Agent 当前设备绑定的智能体配置快照。WS 握手时按 Device-Id 解析一次，
+	// 连接生命周期内不变。独立于 agent 包定义，避免 session → agent 的循环依赖。
+	Agent AgentContext
+
 	History []ChatMessage
 	State   State
+}
+
+// AgentContext 智能体在会话中的投影：只包含真正影响对话链路的字段。
+type AgentContext struct {
+	ID           string
+	Name         string
+	SystemPrompt string // 角色介绍；空表示沿用内核内置人设
+	Greeting     string // 设备接入后主动播报的欢迎语；空表示不播报
+	Voice        string // TTS 音色；空表示使用系统默认
+	MemoryTurns  int    // 记忆轮数；0 表示使用系统默认
+}
+
+// SetAgent WS 握手后写入智能体快照（连接建立阶段，单线程调用）。
+func (c *Context) SetAgent(a AgentContext) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.Agent = a
+}
+
+// GetAgent 返回智能体快照，供 pipeline 读取。
+func (c *Context) GetAgent() AgentContext {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.Agent
 }
 
 // ChatMessage 短期记忆中的一条消息。

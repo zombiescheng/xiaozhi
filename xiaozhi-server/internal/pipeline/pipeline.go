@@ -54,6 +54,7 @@ type pipelineState struct {
 	modes     map[string]string      // 最近一次 listen 的 mode，恢复收音时复用
 	music     map[string]bool        // 正在播音乐：此时收到 listen start 视为「打断音乐」而非回声
 	vadErrAt  map[string]time.Time   // VAD 服务不可达时的告警时间，用于限流打印
+	greetings map[string]context.CancelFunc // 欢迎语播报的取消信号（与对话主 abort 隔离）
 }
 
 // vadSession 记录一轮 auto 收音的有声/静音统计。
@@ -91,6 +92,7 @@ func New(caps *capability.Registry, tools *tool.Registry, codec audio.Codec, sen
 			modes:     make(map[string]string),
 			music:     make(map[string]bool),
 			vadErrAt:  make(map[string]time.Time),
+			greetings: make(map[string]context.CancelFunc),
 		},
 	}
 }
@@ -125,6 +127,18 @@ func (p *Pipeline) WithSender(sender Sender) *Pipeline {
 func (p *Pipeline) asr() (capability.ASR, error) { return p.caps.GetASR() }
 func (p *Pipeline) llm() (capability.LLM, error) { return p.caps.GetLLM() }
 func (p *Pipeline) tts() (capability.TTS, error) { return p.caps.GetTTS() }
+
+// synthesize 按会话绑定的智能体音色合成一句话。
+// 智能体未指定音色、或 TTS 实现不支持请求级音色时，回退到全局默认音色。
+func (p *Pipeline) synthesize(ctx context.Context, tts capability.TTS, sess *session.Context, text string) (<-chan []byte, error) {
+	voice := sess.GetAgent().Voice
+	if voice != "" {
+		if vt, ok := tts.(capability.VoiceTTS); ok {
+			return vt.SynthesizeWithVoice(ctx, text, voice)
+		}
+	}
+	return tts.Synthesize(ctx, text)
+}
 
 // OnListen 处理 listen 帧：start 开始收音频，stop 触发一轮对话。
 func (p *Pipeline) OnListen(ctx context.Context, sess *session.Context, state, mode string) error {
@@ -190,6 +204,11 @@ func (p *Pipeline) OnListen(ctx context.Context, sess *session.Context, state, m
 // 不会出现“设备在听、服务端以为在说”的错位。
 func (p *Pipeline) enterListening(ctx context.Context, sess *session.Context, mode, reason string) {
 	p.state.mu.Lock()
+	// 用户开口：立即停止欢迎语播报，避免欢迎语和用户语音叠在一起。
+	if g := p.state.greetings[sess.SessionID]; g != nil {
+		g()
+		delete(p.state.greetings, sess.SessionID)
+	}
 	p.state.buffers[sess.SessionID] = nil
 	p.state.modes[sess.SessionID] = mode
 	// manual 模式由设备松键发 stop；auto/realtime 才由服务端 VAD 判停
@@ -284,6 +303,10 @@ func (p *Pipeline) Release(sess *session.Context) {
 	delete(p.state.modes, id)
 	delete(p.state.music, id)
 	delete(p.state.vadErrAt, id)
+	if g := p.state.greetings[id]; g != nil {
+		g()
+		delete(p.state.greetings, id)
+	}
 	p.state.mu.Unlock()
 	if p.vadClient != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
@@ -401,6 +424,62 @@ const (
 	// 超时即走兜底播报原生工具结果，用户不会长久静默。
 	toolBroadcastTimeout = 8 * time.Second
 )
+
+// SpeakGreeting 播报智能体欢迎语：直接 TTS 合成下发给设备，不经过 LLM。
+// 由 WS 在 hello 帧后异步调用；用户随时开口（listen start）会经由 OnAbort 打断。
+// greeting 为空或 TTS 不可用时静默返回，不影响连接。
+func (p *Pipeline) SpeakGreeting(parent context.Context, sess *session.Context) error {
+	// 防御：sender 未绑定（如误用未 WithSender 的管线视图）时直接跳过，杜绝 nil panic。
+	if p.sender == nil {
+		return nil
+	}
+	text := strings.TrimSpace(sess.GetAgent().Greeting)
+	if text == "" {
+		return nil
+	}
+	tts, err := p.tts()
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithCancel(parent)
+	defer cancel()
+	// 欢迎语用独立取消通道：用户开口（enterListening）或断开（Release）会取消它，
+	// 但不会与对话主 abort 互相踩踏。
+	p.state.mu.Lock()
+	if old := p.state.greetings[sess.SessionID]; old != nil {
+		old()
+	}
+	p.state.greetings[sess.SessionID] = cancel
+	p.state.mu.Unlock()
+	defer func() {
+		p.state.mu.Lock()
+		delete(p.state.greetings, sess.SessionID)
+		p.state.mu.Unlock()
+	}()
+
+	_ = p.sender.SendText(newTTSFrame(sess.SessionID, "start", ""))
+	ttsStarted := false
+	stream, err := p.synthesize(ctx, tts, sess, text)
+	if err != nil {
+		_ = p.sender.SendText(newTTSFrame(sess.SessionID, "stop", ""))
+		return fmt.Errorf("欢迎语合成: %w", err)
+	}
+	for opus := range stream {
+		if ctx.Err() != nil {
+			break
+		}
+		ttsStarted = true
+		_ = p.sender.SendAudio(opus)
+		select {
+		case <-time.After(ttsFrameInterval):
+		case <-ctx.Done():
+		}
+	}
+	if ttsStarted {
+		_ = p.sender.SendText(newTTSFrame(sess.SessionID, "stop", ""))
+	}
+	return nil
+}
 
 // OnAbort 打断：取消当前会话正在跑的对话 goroutine，停止 TTS。
 func (p *Pipeline) OnAbort(sess *session.Context, reason string) {
@@ -641,7 +720,7 @@ func (p *Pipeline) run(parent context.Context, sess *session.Context, audioIn []
 			// 首句：记录「入队 → 拿到第一帧」延迟（用户感知最敏感的首响）。
 			synthStart := time.Now()
 			firstFrame := true
-			audioStream, err := tts.Synthesize(ctx, text)
+			audioStream, err := p.synthesize(ctx, tts, sess, text)
 			if err != nil {
 				log.Printf("[pipeline] TTS 失败: %v", err)
 				continue
@@ -954,7 +1033,12 @@ func (p *Pipeline) run(parent context.Context, sess *session.Context, audioIn []
 	if assistantText != "" {
 		sess.AddMessage("assistant", assistantText)
 	}
-	sess.TrimHistory(p.memoryTurns)
+	// 记忆轮数：智能体单独设置时覆盖全局配置。
+	memoryTurns := p.memoryTurns
+	if ag := sess.GetAgent(); ag.MemoryTurns > 0 {
+		memoryTurns = ag.MemoryTurns
+	}
+	sess.TrimHistory(memoryTurns)
 	sess.SetState(session.StateIdle)
 	completed = true
 	return nil
@@ -1072,10 +1156,23 @@ func buildToolBroadcastMessages(userText string, calls []capability.ToolCall, to
 }
 
 func buildMessages(sess *session.Context, current, speakerID string) []capability.Message {
-	sys := "你是小智，一个简洁友好的语音助手。回答尽量口语化、简短。"
+	// 智能体角色介绍优先：非空时整段替换内核内置人设；空则沿用默认人设，
+	// 保证升级前行为与未配置智能体的设备完全一致。
+	ag := sess.GetAgent()
+	sys := ""
+	if strings.TrimSpace(ag.SystemPrompt) != "" {
+		sys = strings.TrimSpace(ag.SystemPrompt)
+		if !strings.HasSuffix(sys, "。") && !strings.HasSuffix(sys, "！") && !strings.HasSuffix(sys, "!") {
+			sys += "。"
+		}
+		sys += "\n"
+	} else {
+		sys = "你是小智，一个简洁友好的语音助手。回答尽量口语化、简短。"
+	}
 	sys += fmt.Sprintf("今天是%s。", time.Now().Format("2006年1月2日"))
 	// 工具使用约定：不写清楚，模型就只是嘴上答应「这就给你播放」而根本不调用工具，
 	// 设备端收不到 play_url 帧，表现就是「说了但没声音」。
+	// 这段属于系统能力约定，不受智能体人设覆盖影响，始终追加。
 	sys += "你有点歌能力。当用户说「播放/放一首/来一首/我想听 XX」时，必须调用 music_play 工具，" +
 		"不要仅用文字答应。工具返回结果后，用一句话告诉用户正在播放哪首歌，不要编造歌曲信息；" +
 		"如果工具返回失败，如实说明原因并建议换一首。"

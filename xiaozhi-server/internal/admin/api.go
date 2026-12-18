@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/local/xiaozhi-server/internal/activation"
+	"github.com/local/xiaozhi-server/internal/agent"
 	"github.com/local/xiaozhi-server/internal/capability"
 	"github.com/local/xiaozhi-server/internal/config"
 	"github.com/local/xiaozhi-server/internal/history"
@@ -38,6 +39,7 @@ type Server struct {
 	newsHolder     *tool.NewsHolder     // 新闻 provider（可热替换）
 	newsCfg        config.NewsConfig    // 当前新闻配置
 	activation     *activation.Manager  // 设备自报验证码绑定状态机
+	agents         *agent.Manager       // 智能体管理
 	mu             sync.RWMutex         // 保护热更新时对 cfg 的读写
 	startedAt      time.Time
 	phase          string
@@ -122,6 +124,16 @@ func (s *Server) Register(mux *http.ServeMux) {
 	mux.HandleFunc("/api/admin/activation/bind", s.activationBind)
 	mux.HandleFunc("/api/admin/activation/unbind", s.activationUnbind)
 	mux.HandleFunc("/api/admin/activation/regenerate", s.activationRegenerate)
+	// 智能体管理
+	mux.HandleFunc("/api/admin/agents", s.agentsList)
+	mux.HandleFunc("/api/admin/agents/detail", s.agentsDetail)
+	mux.HandleFunc("/api/admin/agents/create", s.agentsCreate)
+	mux.HandleFunc("/api/admin/agents/update", s.agentsUpdate)
+	mux.HandleFunc("/api/admin/agents/delete", s.agentsDelete)
+	mux.HandleFunc("/api/admin/agents/default", s.agentsSetDefault)
+	mux.HandleFunc("/api/admin/agents/bind", s.agentsBind)
+	mux.HandleFunc("/api/admin/agents/unbind", s.agentsUnbind)
+	mux.HandleFunc("/api/admin/agents/device-map", s.agentsDeviceMap)
 }
 
 // logs 返回内存中的最近日志行，管理台「运行日志」页轮询此接口。

@@ -3,6 +3,7 @@ package pipeline
 import (
 	"context"
 	"sync"
+	"strings"
 	"testing"
 	"time"
 
@@ -285,5 +286,50 @@ func TestBuildToolBroadcastMessages(t *testing.T) {
 	}
 	if msgs[3].ToolCallID != "call_1" || msgs[3].Content != "现在是凌晨0点49分。" {
 		t.Errorf("tool 消息错误: %+v", msgs[3])
+	}
+}
+
+// 智能体 System Prompt 真正进入 system 消息；空人设沿用内置默认。
+func TestBuildMessagesAgentPersona(t *testing.T) {
+	sess := session.NewContext("dev", "s-persona")
+	sess.SetAgent(session.AgentContext{ID: "a1", Name: "小雅", SystemPrompt: "你是小雅，说话温柔"})
+	sess.AddMessage("user", "你好")
+	msgs := buildMessages(sess, "你好", "")
+	if len(msgs) == 0 || msgs[0].Role != "system" {
+		t.Fatalf("首条不是 system: %+v", msgs)
+	}
+	if !strings.Contains(msgs[0].Content, "你是小雅，说话温柔") {
+		t.Fatalf("智能体人设未生效: %s", msgs[0].Content)
+	}
+	if !strings.Contains(msgs[0].Content, "music_play") {
+		t.Fatal("工具约定被智能体人设覆盖丢失")
+	}
+
+	// 空人设回退默认，不改变旧行为。
+	sess2 := session.NewContext("dev", "s-default")
+	msgs2 := buildMessages(sess2, "你好", "")
+	if !strings.Contains(msgs2[0].Content, "你是小智") {
+		t.Fatalf("默认人设丢失: %s", msgs2[0].Content)
+	}
+}
+
+// 欢迎语：绑定 sender 时经 TTS 下发音频帧与 tts start/stop；无 sender 时安全跳过。
+func TestSpeakGreeting(t *testing.T) {
+	p, sender := newTestPipeline(t, "")
+	sess := session.NewContext("dev", "s-greet")
+	sess.SetAgent(session.AgentContext{Greeting: "你好，欢迎回来"})
+	if err := p.SpeakGreeting(context.Background(), sess); err != nil {
+		t.Fatal(err)
+	}
+	if len(sender.audios) == 0 {
+		t.Fatal("欢迎语未下发音频帧")
+	}
+	if !sender.hasFrameType("tts") {
+		t.Fatal("欢迎语未发 tts 帧")
+	}
+	// 未 WithSender 的管线视图不得 panic。
+	raw := New(nil, nil, audio.NewNoopCodec(), nil, 5)
+	if err := raw.SpeakGreeting(context.Background(), sess); err != nil {
+		t.Fatalf("nil sender 应安全跳过: %v", err)
 	}
 }

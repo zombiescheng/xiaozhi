@@ -49,10 +49,18 @@ func (t *HTTPTTS) Init(ctx context.Context, cfg Config) error {
 	return nil
 }
 func (t *HTTPTTS) Synthesize(ctx context.Context, text string) (<-chan []byte, error) {
+	return t.SynthesizeWithVoice(ctx, text, t.voice)
+}
+
+// SynthesizeWithVoice 用指定音色合成，供智能体级音色覆盖。voice 为空时回退到全局默认。
+func (t *HTTPTTS) SynthesizeWithVoice(ctx context.Context, text, voice string) (<-chan []byte, error) {
 	if t.client == nil {
 		return nil, fmt.Errorf("HTTPTTS 未初始化")
 	}
-	body, _ := json.Marshal(map[string]any{"text": text, "voice": t.voice})
+	if strings.TrimSpace(voice) == "" {
+		voice = t.voice
+	}
+	body, _ := json.Marshal(map[string]any{"text": text, "voice": voice})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, t.url, bytes.NewReader(body))
 	if err != nil {
 		return nil, fmt.Errorf("构造 TTS 请求: %w", err)

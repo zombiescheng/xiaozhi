@@ -84,6 +84,16 @@ export const api = {
   activationBind: (code) => post('/api/admin/activation/bind', { code }),
   activationUnbind: (deviceId) => post('/api/admin/activation/unbind', { device_id: deviceId }),
   activationRegenerate: (deviceId) => post('/api/admin/activation/regenerate', { device_id: deviceId }),
+  // 智能体管理
+  agents: () => get('/api/admin/agents'),
+  agentDetail: (id) => get('/api/admin/agents/detail?id=' + encodeURIComponent(id)),
+  agentCreate: (data) => post('/api/admin/agents/create', data),
+  agentUpdate: (data) => post('/api/admin/agents/update', data),
+  agentDelete: (id) => post('/api/admin/agents/delete', { id }),
+  agentSetDefault: (id) => post('/api/admin/agents/default', { id }),
+  agentBind: (agentId, deviceIds) => post('/api/admin/agents/bind', { agent_id: agentId, device_ids: deviceIds }),
+  agentUnbind: (deviceIds) => post('/api/admin/agents/unbind', { device_ids: deviceIds }),
+  agentDeviceMap: () => get('/api/admin/agents/device-map'),
   logs: (limit) => get('/api/admin/logs?limit=' + (limit || 200)),
   logsClear: () => post('/api/admin/logs/clear', {}),
 }

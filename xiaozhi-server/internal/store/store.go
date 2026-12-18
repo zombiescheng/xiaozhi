@@ -143,6 +143,27 @@ func (d *DB) init() error {
 			app_version TEXT
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_devices_status ON device_bindings(status)`,
+		`CREATE TABLE IF NOT EXISTS agents (
+			id TEXT PRIMARY KEY,
+			name TEXT NOT NULL,
+			description TEXT NOT NULL DEFAULT '',
+			system_prompt TEXT NOT NULL DEFAULT '',
+			greeting TEXT NOT NULL DEFAULT '',
+			voice TEXT NOT NULL DEFAULT '',
+			memory_turns INTEGER NOT NULL DEFAULT 0,
+			wake_word TEXT NOT NULL DEFAULT '',
+			is_default INTEGER NOT NULL DEFAULT 0,
+			created_at TEXT NOT NULL,
+			updated_at TEXT NOT NULL
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_agents_default ON agents(is_default)`,
+		// 一个设备只归属一个智能体；一个智能体可绑定多台设备（一对多）。
+		`CREATE TABLE IF NOT EXISTS agent_devices (
+			device_id TEXT PRIMARY KEY,
+			agent_id TEXT NOT NULL,
+			bound_at TEXT NOT NULL
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_agent_devices_agent ON agent_devices(agent_id)`,
 	} {
 		if _, err := d.Exec(ddl); err != nil {
 			return fmt.Errorf("建表失败: %w", err)
@@ -187,7 +208,7 @@ func (d *DB) Clear(table string) error {
 // quoteTable 仅允许白名单表名，避免拼接注入。
 func quoteTable(name string) string {
 	switch name {
-	case "history", "music_calls", "llm_logs", "device_bindings":
+	case "history", "music_calls", "llm_logs", "device_bindings", "agents", "agent_devices":
 		return name
 	default:
 		return "''"

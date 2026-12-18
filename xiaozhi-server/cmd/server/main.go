@@ -16,6 +16,7 @@ import (
 
 	"github.com/local/xiaozhi-server/internal/activation"
 	"github.com/local/xiaozhi-server/internal/admin"
+	"github.com/local/xiaozhi-server/internal/agent"
 	"github.com/local/xiaozhi-server/internal/audio"
 	"github.com/local/xiaozhi-server/internal/capability"
 	"github.com/local/xiaozhi-server/internal/config"
@@ -208,6 +209,16 @@ func main() {
 	activationMgr := activation.New(db, cfg.Activation.Message)
 	log.Printf("设备自报验证码绑定: 强制开启（提示: %s）", cfg.Activation.Message)
 
+	// ---------- 智能体管理（角色 / System Prompt / 音色 / 设备绑定） ----------
+	agentMgr := agent.New(db)
+	if err := agentMgr.EnsureDefault(); err != nil {
+		log.Printf("智能体初始化失败（不影响使用内置人设）: %v", err)
+	} else {
+		if list, e := agentMgr.List(); e == nil {
+			log.Printf("智能体管理就绪: 当前 %d 个（设备未显式绑定时使用默认智能体）", len(list))
+		}
+	}
+
 	// ---------- HTTP 路由：OTA + WS ----------
 	mux := http.NewServeMux()
 	ota := protocol.NewOTAHandler(cfg.Server.WebSocketURL, cfg.Protocol.OTAPath, cfg.Protocol.WSPath, cfg.Server.AutoAddressEnabled())
@@ -216,6 +227,7 @@ func main() {
 	devices := protocol.NewDeviceRegistry()
 	ws := protocol.NewWSServer(cfg.Protocol.WSPath, pipe, cfg.Capabilities.ASR.SampleRate, devices, cfg.Server.AutoAddressEnabled())
 	ws.SetActivation(activationMgr) // 握手层强制校验绑定，杜绝绕过 OTA 直连
+	ws.SetAgents(agentMgr)          // 按设备解析智能体，注入对话链路
 	ws.Register(mux)
 
 	// M3: 音乐拉流代理（设备从这个局域网地址取音频流）
@@ -226,7 +238,8 @@ func main() {
 		SetHistory(histStore).SetMusic(musicClient, musicStore).SetMusicCalls(callStore).SetLogBuffer(logBuf).
 		SetWeather(weatherHolder, ipLocator, wcfg).
 		SetNews(newsHolder, cfg.News).
-		SetActivation(activationMgr)
+		SetActivation(activationMgr).
+		SetAgents(agentMgr)
 	management := http.NewServeMux()
 	adminAPI.Register(management)
 

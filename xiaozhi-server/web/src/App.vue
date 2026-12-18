@@ -2,6 +2,7 @@
 import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { state, refresh } from './store'
 import OverviewView from './views/OverviewView.vue'
+import AgentsView from './views/AgentsView.vue'
 import DevicesView from './views/DevicesView.vue'
 import CapabilitiesView from './views/CapabilitiesView.vue'
 import LLMConfigView from './views/LLMConfigView.vue'
@@ -20,6 +21,7 @@ import TextChatView from './views/TextChatView.vue'
 
 const nav = [
   { key: 'overview', label: '总览', icon: '◫', comp: OverviewView },
+  { key: 'agents', label: '智能体管理', icon: '✦', comp: AgentsView },
   { key: 'devices', label: '设备', icon: '▣', comp: DevicesView },
   { key: 'capabilities', label: '能力配置', icon: '◇', comp: CapabilitiesView },
   { key: 'llm', label: 'LLM 配置', icon: '◈', comp: LLMConfigView },

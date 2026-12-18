@@ -14,6 +14,7 @@ import (
 	"github.com/gorilla/websocket"
 	"github.com/local/xiaozhi-server/internal/activation"
 	"github.com/local/xiaozhi-server/internal/advertise"
+	"github.com/local/xiaozhi-server/internal/agent"
 	"github.com/local/xiaozhi-server/internal/pipeline"
 	"github.com/local/xiaozhi-server/internal/session"
 )
@@ -35,6 +36,7 @@ type WSServer struct {
 	devices     *DeviceRegistry
 	autoAddress bool                // 是否从握手请求自动推导对外基址
 	activation  *activation.Manager // 绑定状态机；非 nil 时在握手阶段强制校验绑定
+	agents      *agent.Manager      // 智能体管理；按设备解析本次连接使用的智能体
 }
 
 func NewWSServer(path string, pipe *pipeline.Pipeline, sampleRate int, devices *DeviceRegistry, autoAddress bool) *WSServer {
@@ -45,6 +47,12 @@ func NewWSServer(path string, pipe *pipeline.Pipeline, sampleRate int, devices *
 // 未绑定的设备无法建立 WebSocket 连接（返回 403）。不注入则不做校验。
 func (s *WSServer) SetActivation(m *activation.Manager) *WSServer {
 	s.activation = m
+	return s
+}
+
+// SetAgents 注入智能体管理器。注入后，握手阶段按 Device-Id 解析绑定的智能体。
+func (s *WSServer) SetAgents(m *agent.Manager) *WSServer {
+	s.agents = m
 	return s
 }
 
@@ -110,6 +118,16 @@ func (s *WSServer) handle(w http.ResponseWriter, r *http.Request) {
 	sid := randomID()
 	sess := session.NewContext(deviceID, sid)
 	sess.ClientID = clientID
+	// 按设备解析智能体（优先显式绑定，否则默认智能体），注入会话快照。
+	// 后续整条对话链路（System Prompt / 音色 / 记忆轮数）都读这份快照。
+	if s.agents != nil {
+		ag := s.agents.ForDevice(deviceID)
+		sess.SetAgent(session.AgentContext{
+			ID: ag.ID, Name: ag.Name, SystemPrompt: ag.SystemPrompt,
+			Greeting: ag.Greeting, Voice: ag.Voice, MemoryTurns: ag.MemoryTurns,
+		})
+		log.Printf("[ws] 会话 %s 使用智能体 %s(%s)", sid, ag.Name, ag.ID)
+	}
 	// 从握手请求推导本连接可达的对外基址，供音乐拉流等下游复用。
 	// 每个连接独立保存，公网与局域网设备可同时在线而拿到各自的地址。
 	if s.autoAddress {
@@ -238,6 +256,20 @@ func (s *WSServer) handleText(ctx context.Context, turns *connectionTurns, sende
 		log.Printf("[ws] hello session=%s features=%v version=%d", sess.SessionID, f.Features, f.Version)
 		if err := sender.SendText(HelloAck(sess.SessionID, s.sampleRate)); err != nil {
 			return err
+		}
+		// 智能体欢迎语：异步播报，不阻塞 hello 应答；用户开口会通过 abort 打断。
+		// 必须用 turns.pipe（已绑定本连接 connSender），s.pipe 的 sender 为 nil。
+		if sess.GetAgent().Greeting != "" {
+			go func() {
+				defer func() {
+					if r := recover(); r != nil {
+						log.Printf("[ws] 欢迎语播报异常 session=%s: %v", sess.SessionID, r)
+					}
+				}()
+				if e := turns.pipe.SpeakGreeting(ctx, sess); e != nil {
+					log.Printf("[ws] 欢迎语播报失败 session=%s: %v", sess.SessionID, e)
+				}
+			}()
 		}
 		// 设备上报 mcp:true 说明它自带 MCP server。主动探测工具列表，才能知道
 		// 设备到底有没有音乐能力（self.music.play_song）——这决定了「放不出声」
