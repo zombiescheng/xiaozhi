@@ -168,7 +168,7 @@ async function loadSources() {
     const r = await api.musicSources()
     sources.value = r.sources || []
     srcSummary.value = r.summary || srcSummary.value
-    const ids = new Set(sources.value.map((s) => s.id))
+    const ids = new Set(selectableSources.value.map((s) => s.id))
     selected.value = new Set([...selected.value].filter((id) => ids.has(id)))
   } catch (e) {
     setMsg('加载音源配置失败：' + e.message, 'err')
@@ -176,14 +176,18 @@ async function loadSources() {
     srcLoading.value = false
   }
 }
+// 内置音源只读展示，不可勾选/编辑/删除
+const selectableSources = computed(() => sources.value.filter((s) => !s.builtin))
 function toggleSelect(id) {
+  if (!selectableSources.value.some((s) => s.id === id)) return
   const s = new Set(selected.value)
   s.has(id) ? s.delete(id) : s.add(id)
   selected.value = s
 }
 function toggleAll() {
-  if (selected.value.size === sources.value.length) selected.value = new Set()
-  else selected.value = new Set(sources.value.map((x) => x.id))
+  const list = selectableSources.value
+  if (list.length > 0 && selected.value.size === list.length) selected.value = new Set()
+  else selected.value = new Set(list.map((x) => x.id))
 }
 function openUpload() { form.value = { code: '', fileName: '', visibility: 'public' }; dialog.value = 'upload' }
 function openUrl() { form.value = { url: '', visibility: 'public' }; dialog.value = 'url' }
@@ -408,7 +412,7 @@ onMounted(async () => {
 
       <div class="batch-bar">
         <label class="sel-count">
-          <input type="checkbox" :checked="sources.length > 0 && selected.size === sources.length" @change="toggleAll" />
+          <input type="checkbox" :checked="selectableSources.length > 0 && selected.size === selectableSources.length" @change="toggleAll" />
           已选 {{ selected.size }} 项
         </label>
         <div class="batch-actions">
@@ -425,21 +429,23 @@ onMounted(async () => {
         <div class="sub" style="margin-top:8px">还没有自定义源，点击上方按钮上传脚本或从 URL 导入</div>
       </div>
       <div v-else class="src-list">
-        <div v-for="s in sources" :key="s.id" class="src-card" :class="{ off: !s.enabled }">
-          <input type="checkbox" :checked="selected.has(s.id)" @change="toggleSelect(s.id)" class="src-check" />
+        <div v-for="s in sources" :key="s.id" class="src-card" :class="{ off: !s.enabled, builtin: s.builtin }">
+          <input v-if="!s.builtin" type="checkbox" :checked="selected.has(s.id)" @change="toggleSelect(s.id)" class="src-check" />
+          <span v-else class="src-lock" title="系统内置音源">🔒</span>
           <div class="src-main">
             <div class="src-title">
               <span class="src-icon">▣</span><b>{{ s.name }}</b>
-              <span v-if="s.visibility === 'public'" class="chip-public">公开</span>
+              <span v-if="s.builtin" class="chip-builtin">内置</span>
+              <span v-if="!s.builtin && s.visibility === 'public'" class="chip-public">公开</span>
               <span class="src-status" :class="s.enabled ? (s.status === 'ok' ? 'on' : 'err') : 'off'">
                 {{ !s.enabled ? '已禁用' : (s.status === 'ok' ? '正常' : '异常') }}
               </span>
             </div>
             <div class="src-meta">
               <span>◷ {{ s.author || '未知作者' }}</span>
-              <span>▤ {{ formatSize(s.size) }}</span>
+              <span v-if="!s.builtin">▤ {{ formatSize(s.size) }}</span>
               <span v-if="s.version">v{{ s.version }}</span>
-              <span class="src-origin">{{ s.origin === 'url' ? 'URL 导入' : '本地上传' }}</span>
+              <span class="src-origin">{{ s.builtin ? '系统内置' : (s.origin === 'url' ? 'URL 导入' : '本地上传') }}</span>
               <span v-if="s.lastError" class="src-err" :title="s.lastError">上次解析失败</span>
             </div>
             <div class="src-platforms">
@@ -447,10 +453,11 @@ onMounted(async () => {
               <span v-if="!s.platforms.length" class="sub">未声明平台</span>
             </div>
           </div>
-          <div class="src-ops">
+          <div class="src-ops" v-if="!s.builtin">
             <button class="ic-btn" title="编辑脚本" :disabled="busy" @click="openEdit(s.id)">✎</button>
             <button class="ic-btn del" title="删除" :disabled="busy" @click="removeOne(s.id, s.name)">🗑</button>
           </div>
+          <span v-else class="sub">只读</span>
         </div>
       </div>
 
@@ -610,6 +617,9 @@ code { background: #f1f5f9; border-radius: 4px; padding: 1px 5px; font-size: 11.
 .src-card { display: flex; align-items: flex-start; gap: 12px; padding: 15px; border: 1px solid var(--line); border-radius: 10px; background: #fff; }
 .src-card.off { opacity: .68; background: #fafbfc; }
 .src-check { margin-top: 4px; width: 16px; height: 16px; cursor: pointer; accent-color: #7c3aed; }
+.src-lock { margin-top: 2px; width: 16px; flex: 0 0 16px; text-align: center; font-size: 12px; opacity: .7; cursor: default; }
+.src-card.builtin { background: #f7fbff; border-color: #cfe3ff; }
+.chip-builtin { font-size: 10px; color: #0b63c5; background: #e0efff; padding: 1px 7px; border-radius: 5px; font-weight: 600; }
 .src-main { flex: 1; min-width: 0; }
 .src-title { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .src-title b { font-size: 14px; }

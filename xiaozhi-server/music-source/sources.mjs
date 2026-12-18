@@ -104,10 +104,36 @@ async function parseScript(code) {
   }
 }
 
+// 内置网易云官方音源：不落盘、不可编辑/删除/启用禁用，仅用于展示与统计。
+export const BUILTIN_ID = 'builtin_netease'
+const BUILTIN_SOURCE = Object.freeze({
+  id: BUILTIN_ID,
+  name: '网易云音乐（内置官方源）',
+  description: '系统内置的网易云官方音源：搜索与公开曲目直链解析，无需脚本',
+  version: 'builtin',
+  author: '系统内置',
+  platforms: ['wy'],
+  size: 0,
+  enabled: true,
+  origin: 'builtin',
+  builtin: true,
+  url: '',
+  fileName: '',
+  status: 'ok',
+  lastError: '',
+  createdAt: '',
+  updatedAt: '',
+})
+
+function assertMutable(id) {
+  if (id === BUILTIN_ID) throw new Error('内置音源不可编辑、删除或禁用')
+}
+
 function publicItem(x) {
   return {
     id: x.id,
     name: x.name,
+    builtin: !!x.builtin || x.origin === 'builtin',
     description: x.description || '',
     version: x.version || '',
     author: x.author || '',
@@ -159,7 +185,7 @@ function setStatus(id, ok, errMsg) {
 // ---- 对外 API ----
 
 export function list() {
-  return readIndex().map(publicItem)
+  return [publicItem(BUILTIN_SOURCE), ...readIndex().map(publicItem)]
 }
 
 export function getCode(id) {
@@ -248,6 +274,7 @@ export async function importFromUrl({ url, visibility = 'public' }) {
 export function batch({ ids, action }) {
   if (!Array.isArray(ids) || !ids.length) throw new Error('未选择源')
   const idSet = new Set(ids)
+  if (idSet.has(BUILTIN_ID)) throw new Error('内置音源不可启用/禁用或删除')
   let arr = readIndex()
   if (action === 'delete') {
     for (const item of arr.filter((x) => idSet.has(x.id))) {
@@ -279,6 +306,7 @@ export function batch({ ids, action }) {
 
 // 单个启用/禁用
 export function toggle({ id, enabled }) {
+  assertMutable(id)
   let arr = readIndex()
   const i = arr.findIndex((x) => x.id === id)
   if (i < 0) throw new Error('源不存在')
@@ -295,6 +323,7 @@ export function toggle({ id, enabled }) {
 
 // 编辑脚本内容（保留原 id/启用状态/来源）
 export async function update({ id, code }) {
+  assertMutable(id)
   let arr = readIndex()
   const i = arr.findIndex((x) => x.id === id)
   if (i < 0) throw new Error('源不存在')
@@ -320,6 +349,7 @@ export async function update({ id, code }) {
 
 // 删除单个源
 export function remove(id) {
+  assertMutable(id)
   let arr = readIndex()
   const item = arr.find((x) => x.id === id)
   if (!item) throw new Error('源不存在')
@@ -454,12 +484,14 @@ export async function resolveUrl(id, quality = '320k') {
 // 供 /healthz 展示的摘要
 export function summary() {
   const arr = readIndex()
+  const all = [BUILTIN_SOURCE, ...arr]
   return {
-    total: arr.length,
-    enabled: arr.filter((x) => x.enabled).length,
+    total: all.length,
+    enabled: all.filter((x) => x.enabled).length,
     loaded: runtime.size,
-    sources: arr.map((x) => ({
+    sources: all.map((x) => ({
       id: x.id, name: x.name, enabled: !!x.enabled,
+      builtin: !!x.builtin || x.origin === 'builtin',
       status: x.status || 'ok', platforms: x.platforms || [],
     })),
   }
