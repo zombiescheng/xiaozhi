@@ -194,6 +194,26 @@ const hasSegments = computed(() => (data.value?.timing_count || 0) > 0)
         </div>
       </div>
 
+      <!-- 逐轮明细：紧接「对话性能分析」概览模块下方 -->
+      <div class="panel card rounds" v-if="hasTrend">
+        <h2>逐轮明细 <span class="tag">按时间倒序</span></h2>
+        <table>
+          <thead><tr><th>时间</th><th>用户提问</th><th>端到端</th><th>ASR</th><th>LLM首字</th><th>TTS合成</th><th>下发</th><th>状态</th></tr></thead>
+          <tbody>
+            <tr v-for="p in data.trend.slice().reverse()" :key="p.id">
+              <td class="mono dim">{{ p.time }}</td>
+              <td class="text">{{ p.user_text || '—' }}</td>
+              <td class="mono strong">{{ ms(p.total) }}</td>
+              <td class="mono">{{ ms(p.asr) }}</td>
+              <td class="mono">{{ ms(p.llm) }}</td>
+              <td class="mono">{{ ms(p.tts) }}</td>
+              <td class="mono">{{ ms(p.send) }}</td>
+              <td><span class="pill" :class="p.flag ? 'warn' : 'on'">{{ p.flag || '正常' }}</span></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
       <!-- 瓶颈诊断 -->
       <div v-if="diagnosis" class="diag">
         <div class="diag-icon">⚠</div>
@@ -298,26 +318,6 @@ const hasSegments = computed(() => (data.value?.timing_count || 0) > 0)
         数据来源：每轮对话结束时的埋点快照，保存在 <code>data/history.*.jsonl</code>。
         统计范围为服务内存中保留的记录（默认上限 1000 轮）。执行「清空对话记录」会一并清空统计数据。
       </div>
-
-      <!-- 逐轮明细：置于「对话性能分析」模块下方，作为独立模块展示 -->
-      <div class="panel card rounds" v-if="hasTrend">
-        <h2>逐轮明细 <span class="tag">按时间倒序</span></h2>
-        <table>
-          <thead><tr><th>时间</th><th>用户提问</th><th>端到端</th><th>ASR</th><th>LLM首字</th><th>TTS合成</th><th>下发</th><th>状态</th></tr></thead>
-          <tbody>
-            <tr v-for="p in data.trend.slice().reverse()" :key="p.id">
-              <td class="mono dim">{{ p.time }}</td>
-              <td class="text">{{ p.user_text || '—' }}</td>
-              <td class="mono strong">{{ ms(p.total) }}</td>
-              <td class="mono">{{ ms(p.asr) }}</td>
-              <td class="mono">{{ ms(p.llm) }}</td>
-              <td class="mono">{{ ms(p.tts) }}</td>
-              <td class="mono">{{ ms(p.send) }}</td>
-              <td><span class="pill" :class="p.flag ? 'warn' : 'on'">{{ p.flag || '正常' }}</span></td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
     </template>
 
     <div v-else class="empty"><div class="big">◫</div>正在加载性能数据…</div>
@@ -347,7 +347,7 @@ const hasSegments = computed(() => (data.value?.timing_count || 0) > 0)
 tr.summary { background: #fafbfc; }
 .share-cell { min-width: 90px; }
 .footnote { margin-top: 6px; margin-bottom: 0; }
-.rounds { margin-top: 18px; }
+.rounds { margin-top: 0; margin-bottom: 18px; }
 .chart-empty { text-align: center; padding: 28px 20px; color: var(--muted); font-size: 13px; }
 .chart-empty .big { font-size: 30px; color: #cbd5e1; margin-bottom: 8px; }
 </style>
