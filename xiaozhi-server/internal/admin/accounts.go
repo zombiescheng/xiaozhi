@@ -60,6 +60,7 @@ func RegisterHandler(users *user.Manager, onRegister func(userID string) error) 
 // accountProfile 返回当前登录账号（前端展示用户名/是否管理员）。
 func (s *Server) accountProfile(w http.ResponseWriter, r *http.Request) {
 	u := currentUser(r)
+	fmt.Printf("[诊断] profile: id=%s admin=%v host=%s origin=%s\n", u.ID, u.IsAdmin, r.Host, r.Header.Get("Origin"))
 	writeJSON(w, map[string]any{"user": u})
 }
 

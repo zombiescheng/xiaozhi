@@ -1,6 +1,7 @@
 <script setup>
 import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { state, refresh } from './store'
+import { api } from './api'
 import OverviewView from './views/OverviewView.vue'
 import AgentsView from './views/AgentsView.vue'
 import DevicesView from './views/DevicesView.vue'
@@ -170,7 +171,7 @@ onUnmounted(() => {
             <span class="dot" :class="state.connected ? 'on' : 'err'"></span>
             <span>{{ state.connected ? '服务在线 · 实时' : '服务未连接' }}</span>
           </div>
-          <span class="whoami" v-if="username">{{ username }}</span>
+          <span class="whoami" v-if="username">{{ username }}<b class="role-tag" :class="isAdmin ? 'role-admin' : 'role-user'">{{ isAdmin ? '管理员' : '普通用户' }}</b></span>
           <button class="pwd-btn" type="button" @click="showPwd = true">修改密码</button>
           <button class="logout" type="button" @click="logout">退出登录</button>
         </div>

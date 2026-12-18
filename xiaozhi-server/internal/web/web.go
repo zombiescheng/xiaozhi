@@ -59,7 +59,9 @@ func Handler() http.Handler {
 			ct = "application/octet-stream"
 		}
 		w.Header().Set("Content-Type", ct)
-		w.Header().Set("Cache-Control", "no-cache")
+		// no-store：彻底禁止浏览器缓存任何前端资源，避免改造后仍加载到旧版 JS。
+		w.Header().Set("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0")
+		w.Header().Set("Pragma", "no-cache")
 		_, _ = w.Write(data)
 	})
 }
