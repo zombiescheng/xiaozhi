@@ -167,6 +167,7 @@ func (l *AnthropicLLM) Chat(ctx context.Context, req ChatRequest) (<-chan ChatCh
 		}
 		return llmlog.Entry{
 			ID:        llmlog.NewID(),
+			OwnerID:   req.OwnerID,
 			StartedAt: time.Now(),
 			Source:    source,
 			SessionID: req.SessionID,

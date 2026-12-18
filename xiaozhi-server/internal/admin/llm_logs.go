@@ -22,7 +22,7 @@ func (s *Server) llmLogs(w http.ResponseWriter, r *http.Request) {
 		round, _ = strconv.Atoi(v)
 	}
 
-	entries, total := llmlog.Default().List(limit, func(e llmlog.Entry) bool {
+	entries, total := llmlog.Default().ListFor(limit, logOwnerForRequest(r), func(e llmlog.Entry) bool {
 		if source != "" && e.Source != source {
 			return false
 		}
@@ -48,7 +48,7 @@ func (s *Server) llmLogDetail(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, map[string]any{"ok": false, "error": "缺少 id 参数"})
 		return
 	}
-	entry, ok := llmlog.Default().Get(id)
+	entry, ok := llmlog.Default().GetFor(id, logOwnerForRequest(r))
 	if !ok {
 		writeJSON(w, map[string]any{"ok": false, "error": "未找到该记录（可能已被环形缓冲覆盖或服务已重启）"})
 		return
@@ -62,6 +62,6 @@ func (s *Server) llmLogsClear(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	llmlog.Default().Clear()
+	llmlog.Default().ClearOwner(logOwnerForRequest(r))
 	writeJSON(w, map[string]any{"ok": true})
 }

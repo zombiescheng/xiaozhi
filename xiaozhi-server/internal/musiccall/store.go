@@ -20,6 +20,7 @@ import (
 // 失败 = 空关键词 / 搜索失败 / 无结果 / 解析失败 / 工具异常。
 type Record struct {
 	ID         string    `json:"id"`
+	OwnerID    string    `json:"owner_id,omitempty"` // 归属账号
 	Time       time.Time `json:"time"`
 	DeviceID   string    `json:"device_id"`
 	SessionID  string    `json:"session_id"`
@@ -82,7 +83,7 @@ func NewWithDB(db *store.DB, maxRecords int) (*Store, error) {
 
 // load 从 SQLite 恢复最近 max 条到内存（按 seq 正序）。
 func (s *Store) load() error {
-	rows, err := s.db.Query(`SELECT id,time,device_id,session_id,speaker_id,user_text,keyword,
+	rows, err := s.db.Query(`SELECT id,owner_id,time,device_id,session_id,speaker_id,user_text,keyword,
 		song,singer,platform,source_from,success,fail_reason,error,duration_ms,play_url,stream_id,seq
 		FROM music_calls ORDER BY seq ASC`, s.max)
 	if err != nil {
@@ -91,14 +92,18 @@ func (s *Store) load() error {
 	defer rows.Close()
 	for rows.Next() {
 		var r Record
-		var timeStr sql.NullString
+		var timeStr, owner sql.NullString
 		var cols [13]sql.NullString
 		var success sql.NullInt64
 		var duration sql.NullInt64
-		if err := rows.Scan(&r.ID, &timeStr, &cols[0], &cols[1], &cols[2], &cols[3], &cols[4],
+		if err := rows.Scan(&r.ID, &owner, &timeStr, &cols[0], &cols[1], &cols[2], &cols[3], &cols[4],
 			&cols[5], &cols[6], &cols[7], &cols[8], &success, &cols[9], &cols[10], &duration,
 			&cols[11], &cols[12], &r.seq); err != nil {
 			return fmt.Errorf("扫描音乐调用日志: %w", err)
+		}
+		r.OwnerID = owner.String
+		if r.OwnerID == "" {
+			r.OwnerID = "admin"
 		}
 		r.Time = parseTime(timeStr.String)
 		r.DeviceID, r.SessionID, r.SpeakerID = cols[0].String, cols[1].String, cols[2].String
@@ -133,6 +138,9 @@ func parseTime(v string) time.Time {
 // Append 追加一条调用记录（同步落 SQLite，随后裁剪磁盘到 max 条）。
 func (s *Store) Append(r Record) error {
 	s.mu.Lock()
+	if r.OwnerID == "" {
+		r.OwnerID = "admin"
+	}
 	if r.ID == "" {
 		s.seq++
 		r.ID = fmt.Sprintf("mc-%d-%d", time.Now().UnixMilli(), s.seq)
@@ -150,16 +158,16 @@ func (s *Store) Append(r Record) error {
 	}
 	if s.db != nil {
 		_, err := s.db.Exec(`INSERT OR REPLACE INTO music_calls
-			(id,time,device_id,session_id,speaker_id,user_text,keyword,song,singer,platform,source_from,
+			(id,owner_id,time,device_id,session_id,speaker_id,user_text,keyword,song,singer,platform,source_from,
 			 success,fail_reason,error,duration_ms,play_url,stream_id,seq)
-			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-			r.ID, r.Time.Format(time.RFC3339Nano), r.DeviceID, r.SessionID, r.SpeakerID,
+			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			r.ID, r.OwnerID, r.Time.Format(time.RFC3339Nano), r.DeviceID, r.SessionID, r.SpeakerID,
 			r.UserText, r.Keyword, r.Song, r.Singer, r.Platform, r.SourceFrom, success,
 			r.FailReason, r.Error, r.DurationMS, r.PlayURL, r.StreamID, r.seq)
 		if err != nil {
 			return fmt.Errorf("写入音乐调用日志: %w", err)
 		}
-		if _, err := s.db.Trim("music_calls", s.max); err != nil {
+		if _, err := s.db.TrimOwner("music_calls", r.OwnerID, s.max); err != nil {
 			return fmt.Errorf("裁剪音乐调用日志: %w", err)
 		}
 	}
@@ -180,9 +188,14 @@ func (s *Store) trim() {
 type Query struct {
 	Status   string // ok / fail / 空=全部
 	DeviceID string
+	OwnerID  string // 账号归属；空 = 全部（管理员）
 	Keyword  string // 匹配 user_text / keyword / song / singer
 	Limit    int
 	Offset   int
+}
+
+func owns(recordOwner, filterOwner string) bool {
+	return filterOwner == "" || recordOwner == filterOwner || (recordOwner == "" && filterOwner == "admin")
 }
 
 // ListResult 查询结果。
@@ -200,6 +213,9 @@ func (s *Store) List(q Query) ListResult {
 	kw := strings.ToLower(q.Keyword)
 	matched := make([]Record, 0, len(s.records))
 	for _, r := range s.records {
+		if !owns(r.OwnerID, q.OwnerID) {
+			continue
+		}
 		if q.Status == "ok" && !r.Success {
 			continue
 		}
@@ -240,8 +256,11 @@ func (s *Store) List(q Query) ListResult {
 	return ListResult{Records: out, Total: total, Limit: q.Limit, Offset: start}
 }
 
-// Stats 统计摘要。
-func (s *Store) Stats() map[string]any {
+// Stats 全量统计摘要（兼容旧调用）。
+func (s *Store) Stats() map[string]any { return s.StatsFor("") }
+
+// StatsFor 按账号统计摘要；ownerID 为空表示全部。
+func (s *Store) StatsFor(ownerID string) map[string]any {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	now := time.Now()
@@ -250,6 +269,9 @@ func (s *Store) Stats() map[string]any {
 	failReasons := map[string]int{}
 	songHits := map[string]int{}
 	for _, r := range s.records {
+		if !owns(r.OwnerID, ownerID) {
+			continue
+		}
 		total++
 		if r.Success {
 			ok++
@@ -307,12 +329,18 @@ func topN(m map[string]int, n int) []map[string]any {
 	return out
 }
 
-// Devices 返回出现过的设备 ID（供筛选下拉）。
-func (s *Store) Devices() []string {
+// Devices 全部设备 ID（兼容旧调用）。
+func (s *Store) Devices() []string { return s.DevicesFor("") }
+
+// DevicesFor 返回指定账号出现过的设备 ID（供筛选下拉）。
+func (s *Store) DevicesFor(ownerID string) []string {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	seen := map[string]bool{}
 	for _, r := range s.records {
+		if !owns(r.OwnerID, ownerID) {
+			continue
+		}
 		if r.DeviceID != "" {
 			seen[r.DeviceID] = true
 		}
@@ -325,16 +353,29 @@ func (s *Store) Devices() []string {
 	return out
 }
 
-// Clear 清空记录（同时清空 SQLite 表）。
-func (s *Store) Clear() error {
+// Clear 清空全部记录（兼容旧调用）。
+func (s *Store) Clear() error { return s.ClearOwner("") }
+
+// ClearOwner 清空指定账号的记录；ownerID 为空表示全部。
+func (s *Store) ClearOwner(ownerID string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.db != nil {
-		if err := s.db.Clear("music_calls"); err != nil {
+		if err := s.db.ClearOwner("music_calls", ownerID); err != nil {
 			return fmt.Errorf("清空音乐调用日志: %w", err)
 		}
 	}
-	s.records = nil
+	if ownerID == "" {
+		s.records = nil
+		return nil
+	}
+	kept := s.records[:0]
+	for _, r := range s.records {
+		if !owns(r.OwnerID, ownerID) {
+			kept = append(kept, r)
+		}
+	}
+	s.records = kept
 	return nil
 }
 

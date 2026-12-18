@@ -196,6 +196,11 @@ func writeJSON(w http.ResponseWriter, v any) {
 
 // overview 真实运行时指标：内存、goroutine、运行时长、在线设备、能力/工具数量。
 func (s *Server) overview(w http.ResponseWriter, r *http.Request) {
+	// 总览（含性能分析）仅管理员可见；普通账号只拿到心跳字段用于维持轮询。
+	if !isAdminRequest(r) {
+		writeJSON(w, map[string]any{"restricted": true, "phase": s.phase})
+		return
+	}
 	var m runtime.MemStats
 	runtime.ReadMemStats(&m)
 	writeJSON(w, map[string]any{

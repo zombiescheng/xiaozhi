@@ -63,8 +63,8 @@ type TrendPoint struct {
 	UserText string `json:"user_text"`
 	Total    int64  `json:"total"`
 	ASR      int64  `json:"asr"`
-	LLM      int64  `json:"llm"`       // LLM 首字（与前端图表字段一致）
-	TTS      int64  `json:"tts"`       // TTS 合成累计（与前端图表字段一致）
+	LLM      int64  `json:"llm"` // LLM 首字（与前端图表字段一致）
+	TTS      int64  `json:"tts"` // TTS 合成累计（与前端图表字段一致）
 	Send     int64  `json:"send"`
 	Flag     string `json:"flag,omitempty"`
 	Devices  string `json:"device,omitempty"`
@@ -96,30 +96,37 @@ type PerformanceResult struct {
 	InterruptRate float64         `json:"interrupt_rate"` // 打断率 0-1
 }
 
-// performanceScope 取指定范围内的记录（records 内部按时间正序）。
-func (s *Store) performanceScope(scope string) []Record {
+// performanceScope 取指定范围、指定账号的记录（records 内部按时间正序）。
+func (s *Store) performanceScope(scope, ownerID string) []Record {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	n := len(s.records)
+	filtered := make([]Record, 0, len(s.records))
+	for _, r := range s.records {
+		if owns(r.OwnerID, ownerID) {
+			filtered = append(filtered, r)
+		}
+	}
+	n := len(filtered)
 	switch strings.ToLower(scope) {
 	case "last1", "latest", "1":
 		if n > 1 {
-			return s.records[n-1:]
+			return filtered[n-1:]
 		}
 	case "last10", "10":
 		if n > 10 {
-			return s.records[n-10:]
+			return filtered[n-10:]
 		}
 	default: // all
 	}
-	out := make([]Record, len(s.records))
-	copy(out, s.records)
-	return out
+	return filtered
 }
 
-// Performance 按范围聚合各阶段耗时。
-func (s *Store) Performance(scope string) PerformanceResult {
-	recs := s.performanceScope(scope)
+// Performance 全量性能统计（兼容旧调用）。
+func (s *Store) Performance(scope string) PerformanceResult { return s.PerformanceFor(scope, "") }
+
+// PerformanceFor 按账号聚合各阶段耗时；ownerID 为空表示全部。
+func (s *Store) PerformanceFor(scope, ownerID string) PerformanceResult {
+	recs := s.performanceScope(scope, ownerID)
 	r := PerformanceResult{
 		Scope:       scope,
 		SampleCount: len(recs),

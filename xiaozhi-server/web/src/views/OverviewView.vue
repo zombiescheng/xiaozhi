@@ -2,6 +2,7 @@
 import { computed } from 'vue'
 import { state } from '../store'
 import { fmtDur } from '../api'
+import PerformanceView from './PerformanceView.vue'
 
 const ov = computed(() => state.overview || {})
 const mem = computed(() => ov.value.mem || {})
@@ -35,8 +36,11 @@ const started = computed(() => (ov.value.started_at || '').slice(11, 19))
         <div class="kv"><span class="k">监听地址</span><span class="v">{{ ov.listen_addr || '—' }}</span></div>
         <div class="kv"><span class="k">下发 WS 地址</span><span class="v">{{ ov.ws_url || '—' }}</span></div>
         <div class="kv"><span class="k">OTA 路径</span><span class="v">{{ ov.ota_path || '—' }}</span></div>
-        <div class="note">设备配网填 <b>http://&lt;局域网IP&gt;:8000/xiaozhi/ota/</b> 即可接入，无需重烧固件。无需官方 6 位验证码（后台不返回 activation）。</div>
+        <div class="note">设备配网填 <b>http://&lt;局域网IP&gt;:8000/xiaozhi/ota/</b> 即可接入，无需重烧固件。设备会自报 6 位验证码，需先在「设备」页完成绑定后才能对话。</div>
       </div>
     </div>
+
+    <!-- 性能分析已从独立菜单合并到总览页 -->
+    <PerformanceView />
   </div>
 </template>

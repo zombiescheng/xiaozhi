@@ -83,6 +83,7 @@ func (d *DB) init() error {
 		)`,
 		`CREATE TABLE IF NOT EXISTS history (
 			id TEXT PRIMARY KEY,
+			owner_id TEXT NOT NULL DEFAULT 'admin',
 			time TEXT NOT NULL,
 			device_id TEXT,
 			session_id TEXT,
@@ -99,6 +100,7 @@ func (d *DB) init() error {
 		`CREATE INDEX IF NOT EXISTS idx_history_device ON history(device_id)`,
 		`CREATE TABLE IF NOT EXISTS music_calls (
 			id TEXT PRIMARY KEY,
+			owner_id TEXT NOT NULL DEFAULT 'admin',
 			time TEXT NOT NULL,
 			device_id TEXT,
 			session_id TEXT,
@@ -121,6 +123,7 @@ func (d *DB) init() error {
 		`CREATE INDEX IF NOT EXISTS idx_calls_device ON music_calls(device_id)`,
 		`CREATE TABLE IF NOT EXISTS llm_logs (
 			id TEXT PRIMARY KEY,
+			owner_id TEXT NOT NULL DEFAULT 'admin',
 			started_at TEXT NOT NULL,
 			source TEXT,
 			session_id TEXT,
@@ -213,6 +216,14 @@ func (d *DB) init() error {
 	}); err != nil {
 		return fmt.Errorf("迁移 agent_devices 表: %w", err)
 	}
+	// 对话/调用日志旧库补归属列；历史数据全部归到首个账号 admin。
+	for _, table := range []string{"history", "music_calls", "llm_logs"} {
+		if err := d.ensureColumns(table, map[string]string{
+			"owner_id": "TEXT NOT NULL DEFAULT 'admin'",
+		}); err != nil {
+			return fmt.Errorf("迁移 %s 表: %w", table, err)
+		}
+	}
 	return nil
 }
 
@@ -277,6 +288,38 @@ func (d *DB) Trim(table string, max int) (int64, error) {
 func (d *DB) Clear(table string) error {
 	_, err := d.Exec("DELETE FROM " + quoteTable(table))
 	return err
+}
+
+// ClearOwner 清空指定账号的数据；ownerID 为空表示清空全表（管理员）。
+func (d *DB) ClearOwner(table, ownerID string) error {
+	if ownerID == "" {
+		return d.Clear(table)
+	}
+	_, err := d.Exec("DELETE FROM "+quoteTable(table)+" WHERE owner_id=?", ownerID)
+	return err
+}
+
+// TrimOwner 把指定账号的数据裁剪到最新 max 行；ownerID 为空则按全表裁剪。
+// 每个账号独立裁剪，避免某个账号的旧记录被别的账号的新记录挤掉。
+func (d *DB) TrimOwner(table, ownerID string, max int) (int64, error) {
+	if max <= 0 {
+		max = 1000
+	}
+	t := quoteTable(table)
+	var query string
+	var args []any
+	if ownerID == "" {
+		query = "DELETE FROM " + t + " WHERE seq NOT IN (SELECT seq FROM " + t + " ORDER BY seq DESC LIMIT ?)"
+		args = []any{max}
+	} else {
+		query = "DELETE FROM " + t + " WHERE owner_id=? AND seq NOT IN (SELECT seq FROM " + t + " WHERE owner_id=? ORDER BY seq DESC LIMIT ?)"
+		args = []any{ownerID, ownerID, max}
+	}
+	res, err := d.Exec(query, args...)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
 }
 
 // quoteTable 仅允许白名单表名，避免拼接注入。

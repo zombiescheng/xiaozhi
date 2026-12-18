@@ -232,4 +232,12 @@ func ownerForRequest(r *http.Request) string {
 // isAdminRequest 判断当前用户是否管理员（管理员可跨账号查看全部）。
 func isAdminRequest(r *http.Request) bool { return currentUser(r).IsAdmin }
 
+// logOwnerForRequest 返回日志/历史数据的可见账号：管理员为空串（全部），普通账号仅自己。
+func logOwnerForRequest(r *http.Request) string {
+	if isAdminRequest(r) {
+		return ""
+	}
+	return ownerForRequest(r)
+}
+
 var _ = subtle.ConstantTimeCompare

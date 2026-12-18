@@ -7,7 +7,6 @@ import DevicesView from './views/DevicesView.vue'
 import LLMConfigView from './views/LLMConfigView.vue'
 import ToolsView from './views/ToolsView.vue'
 import HistoryView from './views/HistoryView.vue'
-import PerformanceView from './views/PerformanceView.vue'
 import LLMLogsView from './views/LLMLogsView.vue'
 import MusicHubView from './views/MusicHubView.vue'
 import WeatherView from './views/WeatherView.vue'
@@ -17,13 +16,12 @@ import LogsView from './views/LogsView.vue'
 import TextChatView from './views/TextChatView.vue'
 
 const nav = [
-  { key: 'overview', label: '总览', icon: '◫', comp: OverviewView },
+  { key: 'overview', label: '总览', icon: '◫', comp: OverviewView, adminOnly: true },
   { key: 'agents', label: '智能体管理', icon: '✦', comp: AgentsView },
   { key: 'devices', label: '设备', icon: '▣', comp: DevicesView },
   { key: 'llm', label: 'LLM 配置', icon: '◈', comp: LLMConfigView },
   { key: 'tools', label: '工具', icon: '⚒', comp: ToolsView },
   { key: 'history', label: '对话记录', icon: '◷', comp: HistoryView },
-  { key: 'performance', label: '性能分析', icon: '◫', comp: PerformanceView },
   { key: 'llmlogs', label: 'LLM 调用日志', icon: '⌁', comp: LLMLogsView },
   { key: 'music', label: '音源与音乐', icon: '♫', comp: MusicHubView },
   { key: 'weather', label: '天气与报时', icon: '☼', comp: WeatherView },
@@ -33,24 +31,30 @@ const nav = [
   { key: 'logs', label: '运行日志', icon: '▤', comp: LogsView },
 ]
 
-const validKeys = nav.map((n) => n.key)
+// 管理员标记由 /account/profile 回填；总览（含性能分析）仅管理员可见。
+const isAdmin = ref(false)
+const visibleNav = computed(() => nav.filter((n) => !n.adminOnly || isAdmin.value))
+function allowedKeys() {
+  return visibleNav.value.map((n) => n.key)
+}
 
-// 从 URL hash 解析当前页，非法值回退到 overview
+// 从 URL hash 解析当前页；普通账号访问 #/overview 会回退到智能体管理。
 function pageFromHash() {
   const m = location.hash.match(/^#\/?([A-Za-z0-9_-]+)/)
   let key = m && m[1]
   // 兼容旧书签：原「自定义源管理」已并入「音源与音乐」
   if (key === 'musicsources') key = 'music'
-  return validKeys.includes(key) ? key : 'overview'
+  return allowedKeys().includes(key) ? key : (isAdmin.value ? 'overview' : 'agents')
 }
 
 const current = ref(pageFromHash())
-const currentComp = computed(() => nav.find((n) => n.key === current.value)?.comp)
-const currentLabel = computed(() => nav.find((n) => n.key === current.value)?.label || '')
-const devBadge = computed(() => state.overview?.online_devices ?? 0)
-const toolBadge = computed(() => state.overview?.tool_count ?? 0)
+const currentComp = computed(() => visibleNav.value.find((n) => n.key === current.value)?.comp)
+const currentLabel = computed(() => visibleNav.value.find((n) => n.key === current.value)?.label || '')
+const devBadge = computed(() => state.devices?.length ?? 0)
+const toolBadge = computed(() => state.tools?.length ?? 0)
 
 function select(key) {
+  if (key === 'overview' && !isAdmin.value) key = 'agents'
   // pushState 写入 hash：刷新可保持，且支持浏览器前进/后退
   if (location.hash !== '#/' + key) history.pushState(null, '', '#/' + key)
   current.value = key
@@ -87,6 +91,13 @@ onMounted(async () => {
   try {
     const p = await api.profile()
     username.value = p.user?.username || ''
+    isAdmin.value = !!p.user?.is_admin
+    // 账号权限回填后重新校验当前页：普通账号不能停留在总览。
+    const page = pageFromHash()
+    if (page !== current.value) {
+      current.value = page
+      refresh(page)
+    }
   } catch (e) { /* 忽略：401 时 api 已跳转登录 */ }
 })
 
@@ -135,7 +146,7 @@ onUnmounted(() => {
         <div class="ver">Vue3 · 自建后台 M1/M2</div>
       </div>
       <nav class="nav">
-        <template v-for="(n, i) in nav" :key="n.key">
+        <template v-for="(n, i) in visibleNav" :key="n.key">
           <div v-if="n.key === 'textchat'" class="sec">诊断</div>
           <a
             :class="{ active: current === n.key, future: n.future }"

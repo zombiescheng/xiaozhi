@@ -62,6 +62,7 @@ type Timing struct {
 // Record 一轮完整对话记录。
 type Record struct {
 	ID            string           `json:"id"`
+	OwnerID       string           `json:"owner_id,omitempty"` // 归属账号；空表示 admin（旧数据）
 	Time          time.Time        `json:"time"`
 	DeviceID      string           `json:"device_id"`
 	SessionID     string           `json:"session_id"`
@@ -118,7 +119,7 @@ func NewWithDB(db *store.DB, maxRecords int) (*Store, error) {
 
 // load 从 SQLite 恢复最近 max 条到内存索引。
 func (s *Store) load() error {
-	rows, err := s.db.Query(`SELECT id,time,device_id,session_id,speaker_id,user_text,assistant_text,
+	rows, err := s.db.Query(`SELECT id,owner_id,time,device_id,session_id,speaker_id,user_text,assistant_text,
 		tool_calls,latency_ms,interrupted,timing,seq FROM history ORDER BY seq ASC`, s.max)
 	if err != nil {
 		return fmt.Errorf("读取对话记录: %w", err)
@@ -129,9 +130,14 @@ func (s *Store) load() error {
 		var timeStr, toolCalls, timing sql.NullString
 		var device, session, speaker, userText, assistant sql.NullString
 		var latency, interrupted sql.NullInt64
-		if err := rows.Scan(&r.ID, &timeStr, &device, &session, &speaker, &userText, &assistant,
+		var owner sql.NullString
+		if err := rows.Scan(&r.ID, &owner, &timeStr, &device, &session, &speaker, &userText, &assistant,
 			&toolCalls, &latency, &interrupted, &timing, &r.seq); err != nil {
 			return fmt.Errorf("扫描对话记录: %w", err)
+		}
+		r.OwnerID = owner.String
+		if r.OwnerID == "" {
+			r.OwnerID = "admin"
 		}
 		r.Time = parseTime(timeStr.String)
 		r.DeviceID, r.SessionID, r.SpeakerID = device.String, session.String, speaker.String
@@ -179,6 +185,9 @@ func parseTime(v string) time.Time {
 // Append 追加一条记录（同步落 SQLite，随后裁剪磁盘到 max 条）。
 func (s *Store) Append(r Record) error {
 	s.mu.Lock()
+	if r.OwnerID == "" {
+		r.OwnerID = "admin" // 旧链路未带账号时归到 admin
+	}
 	if r.ID == "" {
 		s.seq++
 		r.ID = fmt.Sprintf("%d-%d", time.Now().UnixMilli(), s.seq)
@@ -201,15 +210,15 @@ func (s *Store) Append(r Record) error {
 	}
 	if s.db != nil {
 		_, err := s.db.Exec(`INSERT OR REPLACE INTO history
-			(id,time,device_id,session_id,speaker_id,user_text,assistant_text,tool_calls,latency_ms,interrupted,timing,seq)
-			VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,
-			r.ID, r.Time.Format(time.RFC3339Nano), r.DeviceID, r.SessionID, r.SpeakerID,
+			(id,owner_id,time,device_id,session_id,speaker_id,user_text,assistant_text,tool_calls,latency_ms,interrupted,timing,seq)
+			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			r.ID, r.OwnerID, r.Time.Format(time.RFC3339Nano), r.DeviceID, r.SessionID, r.SpeakerID,
 			r.UserText, r.AssistantText, string(toolCalls), r.LatencyMS, interrupted, string(timing), r.seq)
 		if err != nil {
 			return fmt.Errorf("写入对话记录: %w", err)
 		}
-		// 真正删除磁盘行，只保留最新 max 条（修复旧版磁盘无限增长）。
-		if _, err := s.db.Trim("history", s.max); err != nil {
+		// 每个账号独立裁剪，只保留最新 max 条（修复旧版磁盘无限增长）。
+		if _, err := s.db.TrimOwner("history", r.OwnerID, s.max); err != nil {
 			return fmt.Errorf("裁剪对话记录: %w", err)
 		}
 	}
@@ -230,8 +239,14 @@ func (s *Store) trim() {
 type Query struct {
 	Keyword  string // 匹配 user_text / assistant_text
 	DeviceID string
+	OwnerID  string // 账号归属；空 = 全部（管理员）
 	Limit    int
 	Offset   int
+}
+
+// owns 判断记录是否属于查询范围。
+func owns(recordOwner, filterOwner string) bool {
+	return filterOwner == "" || recordOwner == filterOwner || (recordOwner == "" && filterOwner == "admin")
 }
 
 // ListResult 查询结果。
@@ -249,6 +264,9 @@ func (s *Store) List(q Query) ListResult {
 	kw := strings.ToLower(q.Keyword)
 	matched := make([]Record, 0, len(s.records))
 	for _, r := range s.records {
+		if !owns(r.OwnerID, q.OwnerID) {
+			continue
+		}
 		if q.DeviceID != "" && r.DeviceID != q.DeviceID {
 			continue
 		}
@@ -281,8 +299,11 @@ func (s *Store) List(q Query) ListResult {
 	return ListResult{Records: out, Total: total, Limit: q.Limit, Offset: start}
 }
 
-// Stats 统计摘要。
-func (s *Store) Stats() map[string]any {
+// Stats 全量统计摘要（兼容旧调用）。
+func (s *Store) Stats() map[string]any { return s.StatsFor("") }
+
+// StatsFor 按账号统计摘要；ownerID 为空表示全部。
+func (s *Store) StatsFor(ownerID string) map[string]any {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	now := time.Now()
@@ -290,7 +311,12 @@ func (s *Store) Stats() map[string]any {
 	var todayCount, toolCalls, interrupted int
 	var latencySum int64
 	var latencyCount int
+	count := 0
 	for _, r := range s.records {
+		if !owns(r.OwnerID, ownerID) {
+			continue
+		}
+		count++
 		if r.Time.After(today) {
 			todayCount++
 		}
@@ -308,7 +334,7 @@ func (s *Store) Stats() map[string]any {
 		avg = latencySum / int64(latencyCount)
 	}
 	return map[string]any{
-		"total":          len(s.records),
+		"total":          count,
 		"today":          todayCount,
 		"tool_calls":     toolCalls,
 		"interrupted":    interrupted,
@@ -316,12 +342,18 @@ func (s *Store) Stats() map[string]any {
 	}
 }
 
-// Devices 返回出现过的设备 ID 列表（供过滤下拉）。
-func (s *Store) Devices() []string {
+// Devices 全部设备 ID 列表（兼容旧调用）。
+func (s *Store) Devices() []string { return s.DevicesFor("") }
+
+// DevicesFor 返回指定账号出现过的设备 ID 列表（供过滤下拉）。
+func (s *Store) DevicesFor(ownerID string) []string {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	seen := map[string]bool{}
 	for _, r := range s.records {
+		if !owns(r.OwnerID, ownerID) {
+			continue
+		}
 		if r.DeviceID != "" {
 			seen[r.DeviceID] = true
 		}
@@ -334,16 +366,29 @@ func (s *Store) Devices() []string {
 	return out
 }
 
-// Clear 清空记录（同时清空 SQLite 表）。
-func (s *Store) Clear() error {
+// Clear 清空全部记录（兼容旧调用）。
+func (s *Store) Clear() error { return s.ClearOwner("") }
+
+// ClearOwner 清空指定账号的记录；ownerID 为空表示全部。
+func (s *Store) ClearOwner(ownerID string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.db != nil {
-		if err := s.db.Clear("history"); err != nil {
+		if err := s.db.ClearOwner("history", ownerID); err != nil {
 			return fmt.Errorf("清空对话记录: %w", err)
 		}
 	}
-	s.records = nil
+	if ownerID == "" {
+		s.records = nil
+		return nil
+	}
+	kept := s.records[:0]
+	for _, r := range s.records {
+		if !owns(r.OwnerID, ownerID) {
+			kept = append(kept, r)
+		}
+	}
+	s.records = kept
 	return nil
 }
 

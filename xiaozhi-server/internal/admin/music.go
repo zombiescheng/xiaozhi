@@ -221,6 +221,7 @@ func (s *Server) musicCallsList(w http.ResponseWriter, r *http.Request) {
 	res := s.musicCalls.List(musiccall.Query{
 		Status:   q.Get("status"),
 		DeviceID: q.Get("device"),
+		OwnerID:  logOwnerForRequest(r),
 		Keyword:  q.Get("keyword"),
 		Limit:    limit,
 		Offset:   offset,
@@ -234,14 +235,14 @@ func (s *Server) musicCallsStats(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, map[string]any{"today": 0, "success_rate": 0.0})
 		return
 	}
-	writeJSON(w, s.musicCalls.Stats())
+	writeJSON(w, s.musicCalls.StatsFor(logOwnerForRequest(r)))
 }
 
 // musicCallsDevices 出现过的设备列表（筛选下拉）。
 func (s *Server) musicCallsDevices(w http.ResponseWriter, r *http.Request) {
 	devices := []string{}
 	if s.musicCalls != nil {
-		devices = s.musicCalls.Devices()
+		devices = s.musicCalls.DevicesFor(logOwnerForRequest(r))
 	}
 	writeJSON(w, map[string]any{"devices": devices})
 }
@@ -256,7 +257,7 @@ func (s *Server) musicCallsClear(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, map[string]any{"ok": false, "error": "音乐调用日志未启用"})
 		return
 	}
-	if err := s.musicCalls.Clear(); err != nil {
+	if err := s.musicCalls.ClearOwner(logOwnerForRequest(r)); err != nil {
 		writeJSON(w, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}

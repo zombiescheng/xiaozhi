@@ -55,13 +55,13 @@ type pipelineState struct {
 	mu        sync.Mutex
 	buffers   map[string][]byte
 	aborts    map[string]context.CancelFunc
-	vad       map[string]*vadSession // auto 模式的端点检测状态（按 session 隔离）
-	deferred  map[string]bool        // 播放/思考期间收到的 listen start：本轮结束后再进入收音
-	lastReply map[string]string      // 上一句回复全文，用于回声相似度过滤
-	replyAt   map[string]time.Time   // 上一句回复结束时间
-	modes     map[string]string      // 最近一次 listen 的 mode，恢复收音时复用
-	music     map[string]bool        // 正在播音乐：此时收到 listen start 视为「打断音乐」而非回声
-	vadErrAt  map[string]time.Time   // VAD 服务不可达时的告警时间，用于限流打印
+	vad       map[string]*vadSession        // auto 模式的端点检测状态（按 session 隔离）
+	deferred  map[string]bool               // 播放/思考期间收到的 listen start：本轮结束后再进入收音
+	lastReply map[string]string             // 上一句回复全文，用于回声相似度过滤
+	replyAt   map[string]time.Time          // 上一句回复结束时间
+	modes     map[string]string             // 最近一次 listen 的 mode，恢复收音时复用
+	music     map[string]bool               // 正在播音乐：此时收到 listen start 视为「打断音乐」而非回声
+	vadErrAt  map[string]time.Time          // VAD 服务不可达时的告警时间，用于限流打印
 	greetings map[string]context.CancelFunc // 欢迎语播报的取消信号（与对话主 abort 隔离）
 }
 
@@ -619,6 +619,7 @@ func (p *Pipeline) run(parent context.Context, sess *session.Context, audioIn []
 		}
 		rec := history.Record{
 			Time:        start,
+			OwnerID:     sess.GetOwner(),
 			DeviceID:    sess.DeviceID,
 			SessionID:   sess.SessionID,
 			SpeakerID:   speakerID,
@@ -869,6 +870,7 @@ func (p *Pipeline) run(parent context.Context, sess *session.Context, audioIn []
 			Messages:  messages,
 			Tools:     toolSpecs,
 			SpeakerID: speakerID,
+			OwnerID:   sess.GetOwner(),
 			Source:    "pipeline",
 			SessionID: sess.SessionID,
 			Round:     round + 1,
@@ -1259,6 +1261,7 @@ func (p *Pipeline) recordMusicCall(sess *session.Context, userText string, args 
 	kw = strings.TrimSpace(kw)
 	rec := musiccall.Record{
 		Time:       time.Now(),
+		OwnerID:    sess.GetOwner(),
 		UserText:   userText,
 		Keyword:    kw,
 		DurationMS: dur.Milliseconds(),

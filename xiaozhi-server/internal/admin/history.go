@@ -16,6 +16,7 @@ func (s *Server) historyList(w http.ResponseWriter, r *http.Request) {
 	q := history.Query{
 		Keyword:  r.URL.Query().Get("keyword"),
 		DeviceID: r.URL.Query().Get("device_id"),
+		OwnerID:  logOwnerForRequest(r),
 		Limit:    atoiDefault(r.URL.Query().Get("limit"), 50),
 		Offset:   atoiDefault(r.URL.Query().Get("offset"), 0),
 	}
@@ -28,8 +29,9 @@ func (s *Server) historyStats(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, map[string]any{"total": 0, "today": 0, "tool_calls": 0, "interrupted": 0, "avg_latency_ms": 0})
 		return
 	}
-	stats := s.history.Stats()
-	stats["devices"] = s.history.Devices()
+	owner := logOwnerForRequest(r)
+	stats := s.history.StatsFor(owner)
+	stats["devices"] = s.history.DevicesFor(owner)
 	writeJSON(w, stats)
 }
 
@@ -37,7 +39,7 @@ func (s *Server) historyStats(w http.ResponseWriter, r *http.Request) {
 func (s *Server) historyDevices(w http.ResponseWriter, r *http.Request) {
 	devices := []string{}
 	if s.history != nil {
-		devices = s.history.Devices()
+		devices = s.history.DevicesFor(logOwnerForRequest(r))
 	}
 	writeJSON(w, map[string]any{"devices": devices})
 }
@@ -52,7 +54,7 @@ func (s *Server) historyClear(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, map[string]any{"ok": true})
 		return
 	}
-	if err := s.history.Clear(); err != nil {
+	if err := s.history.ClearOwner(logOwnerForRequest(r)); err != nil {
 		writeJSON(w, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
@@ -69,7 +71,7 @@ func (s *Server) performance(w http.ResponseWriter, r *http.Request) {
 	if scope == "" {
 		scope = "last10"
 	}
-	writeJSON(w, s.history.Performance(scope))
+	writeJSON(w, s.history.PerformanceFor(scope, logOwnerForRequest(r)))
 }
 
 func atoiDefault(s string, def int) int {

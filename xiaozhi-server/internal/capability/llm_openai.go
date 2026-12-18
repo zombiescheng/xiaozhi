@@ -94,6 +94,7 @@ func (l *OpenAILLM) Chat(ctx context.Context, req ChatRequest) (<-chan ChatChunk
 		}
 		return llmlog.Entry{
 			ID:        llmlog.NewID(),
+			OwnerID:   req.OwnerID,
 			StartedAt: time.Now(),
 			Source:    source,
 			SessionID: req.SessionID,

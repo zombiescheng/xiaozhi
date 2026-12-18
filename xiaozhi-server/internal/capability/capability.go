@@ -77,6 +77,7 @@ type ChatRequest struct {
 	SpeakerID string // S2：来自会话上下文，M1/M2 默认空字符串
 
 	// 以下字段只用于 LLM 调用日志，不影响发给供应商的报文。
+	OwnerID   string // 归属账号；多租户下按账号隔离调用日志
 	Source    string // pipeline / admin-test，区分设备对话与后台测试
 	SessionID string // 会话 ID，便于把一轮里的多轮 LLM 串起来
 	Round     int    // 1=首轮（带工具），2=工具结果润色
