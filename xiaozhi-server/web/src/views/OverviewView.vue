@@ -32,9 +32,9 @@ const started = computed(() => (ov.value.started_at || '').slice(11, 19))
       </div>
       <div class="card panel">
         <h2>服务地址</h2>
-        <div class="kv"><span class="k">监听地址</span><span class="v">{{ ov.listen_addr || state.config?.server?.listen_addr || '—' }}</span></div>
-        <div class="kv"><span class="k">下发 WS 地址</span><span class="v">{{ ov.ws_url || state.config?.server?.websocket_url || '—' }}</span></div>
-        <div class="kv"><span class="k">OTA 路径</span><span class="v">{{ state.config?.protocol?.ota_path || '—' }}</span></div>
+        <div class="kv"><span class="k">监听地址</span><span class="v">{{ ov.listen_addr || '—' }}</span></div>
+        <div class="kv"><span class="k">下发 WS 地址</span><span class="v">{{ ov.ws_url || '—' }}</span></div>
+        <div class="kv"><span class="k">OTA 路径</span><span class="v">{{ ov.ota_path || '—' }}</span></div>
         <div class="note">设备配网填 <b>http://&lt;局域网IP&gt;:8000/xiaozhi/ota/</b> 即可接入，无需重烧固件。无需官方 6 位验证码（后台不返回 activation）。</div>
       </div>
     </div>
