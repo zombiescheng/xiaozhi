@@ -215,6 +215,7 @@ func main() {
 	ota.Register(mux)
 	devices := protocol.NewDeviceRegistry()
 	ws := protocol.NewWSServer(cfg.Protocol.WSPath, pipe, cfg.Capabilities.ASR.SampleRate, devices, cfg.Server.AutoAddressEnabled())
+	ws.SetActivation(activationMgr) // 握手层强制校验绑定，杜绝绕过 OTA 直连
 	ws.Register(mux)
 
 	// M3: 音乐拉流代理（设备从这个局域网地址取音频流）

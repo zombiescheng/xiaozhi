@@ -92,6 +92,16 @@ func (m *Manager) IsBound(deviceID string) bool {
 	return status == StatusBound
 }
 
+// IsBoundStrict 严格判定设备是否已绑定：无 Device-Id 也视为未绑定。
+// 供 WebSocket 握手等接入控制使用，杜绝客户端去掉 Device-Id 绕过绑定。
+func (m *Manager) IsBoundStrict(deviceID string) bool {
+	deviceID = strings.TrimSpace(deviceID)
+	if deviceID == "" {
+		return false
+	}
+	return m.IsBound(deviceID)
+}
+
 // EnsurePending 设备报到时登记设备并确保有一个有效验证码。
 // 返回 (code, challenge, err)。已绑定设备返回空 code/challenge，表示无需激活。
 // 未绑定设备：若已有未过期验证码则复用（设备重启/重报到拿到同一个码），

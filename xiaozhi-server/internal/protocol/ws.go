@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"github.com/local/xiaozhi-server/internal/activation"
 	"github.com/local/xiaozhi-server/internal/advertise"
 	"github.com/local/xiaozhi-server/internal/pipeline"
 	"github.com/local/xiaozhi-server/internal/session"
@@ -32,11 +33,19 @@ type WSServer struct {
 	pipe        *pipeline.Pipeline
 	sampleRate  int
 	devices     *DeviceRegistry
-	autoAddress bool // 是否从握手请求自动推导对外基址
+	autoAddress bool                // 是否从握手请求自动推导对外基址
+	activation  *activation.Manager // 绑定状态机；非 nil 时在握手阶段强制校验绑定
 }
 
 func NewWSServer(path string, pipe *pipeline.Pipeline, sampleRate int, devices *DeviceRegistry, autoAddress bool) *WSServer {
 	return &WSServer{path: path, pipe: pipe, sampleRate: sampleRate, devices: devices, autoAddress: autoAddress}
+}
+
+// SetActivation 注入绑定状态机。注入后，握手阶段会校验设备是否已绑定，
+// 未绑定的设备无法建立 WebSocket 连接（返回 403）。不注入则不做校验。
+func (s *WSServer) SetActivation(m *activation.Manager) *WSServer {
+	s.activation = m
+	return s
 }
 
 // Devices 暴露注册表给管理 API。
@@ -76,13 +85,26 @@ func (c *connSender) SendAudio(opus []byte) error {
 }
 
 func (s *WSServer) handle(w http.ResponseWriter, r *http.Request) {
+	deviceID := strings.TrimSpace(r.Header.Get("Device-Id"))
+
+	// 强制绑定：注入状态机后，握手阶段即校验设备是否已绑定。
+	// 未绑定（或无 Device-Id）设备直接拒绝，无法绕过 OTA 激活流程接入对话。
+	if s.activation != nil && !s.activation.IsBoundStrict(deviceID) {
+		log.Printf("[ws] 拒绝未绑定设备接入 device=%s client=%s remote=%s", deviceID, r.Header.Get("Client-Id"), r.RemoteAddr)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusForbidden)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"ok": false, "error": "device not bound: complete activation first",
+		})
+		return
+	}
+
 	conn, err := upgrader.Upgrade(w, r, nil)
 	if err != nil {
 		log.Printf("[ws] 升级失败: %v", err)
 		return
 	}
 	conn.SetReadLimit(64 << 10)
-	deviceID := r.Header.Get("Device-Id")
 	clientID := r.Header.Get("Client-Id")
 	// A reconnect may overlap its predecessor. Never share its buffers or cancellation.
 	sid := randomID()
