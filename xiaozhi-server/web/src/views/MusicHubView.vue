@@ -18,7 +18,6 @@ const tab = ref('test')
 const tabs = [
   { key: 'test', label: '音源测试' },
   { key: 'sources', label: '音源配置' },
-  { key: 'about', label: '链路说明' },
 ]
 
 // ===== 试听 =====
@@ -459,19 +458,6 @@ onMounted(async () => {
         <b>脚本格式</b>：支持 LX Music 自定义源脚本（含 <code>@name/@version/@author</code> 注释头与 <code>globalThis.lx</code> 初始化）。
         解析顺序为「外部源 → 自定义源 → 网易官方」，任一成功即返回播放直链。Key 等敏感信息随脚本保存在服务端，不会下发到浏览器。
       </div>
-      </div>
-    </div>
-
-    <!-- ④ 链路说明 -->
-    <div v-if="tab === 'about'" class="card panel">
-      <h2>链路与固件说明</h2>
-      <div class="note">
-        <b>当前链路</b>：你说「播放稻香」→ LLM 调用 <code>music_play</code> 工具 → 音源服务搜索并解析直链 →
-        后台缓存直链、下发 <code>/api/stream/{id}</code> 给设备 → 设备从后台拉流播放。<br /><br />
-        <b>设备侧要求</b>：ESP32 需烧录支持 <code>play_url</code> 的音乐固件（xiaozhi-esp32-music-player），
-        建议 PSRAM ≥ 8MB。M1/M2 阶段用现有官方固件即可，M3 播放才需要重烧。<br /><br />
-        <b>启动音源服务</b>：<code>cd music-source && node server.mjs</code>（或双击「启动音源服务.bat」），端口 8010。<br /><br />
-        <b>调用日志</b>：每次点歌单独记录到 <code>data/music_calls.jsonl</code>，与对话历史分离，可独立清空。
       </div>
     </div>
 
