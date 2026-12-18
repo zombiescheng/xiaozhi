@@ -40,6 +40,7 @@ type Server struct {
 	newsCfg        config.NewsConfig    // 当前新闻配置
 	activation     *activation.Manager  // 设备自报验证码绑定状态机
 	agents         *agent.Manager       // 智能体管理
+	llmPool        *capability.LLMPool  // 智能体可选 LLM 渠道池（热更新同步）
 	mu             sync.RWMutex         // 保护热更新时对 cfg 的读写
 	startedAt      time.Time
 	phase          string
@@ -134,6 +135,7 @@ func (s *Server) Register(mux *http.ServeMux) {
 	mux.HandleFunc("/api/admin/agents/bind", s.agentsBind)
 	mux.HandleFunc("/api/admin/agents/unbind", s.agentsUnbind)
 	mux.HandleFunc("/api/admin/agents/device-map", s.agentsDeviceMap)
+	mux.HandleFunc("/api/admin/agent-options", s.agentOptions)
 }
 
 // logs 返回内存中的最近日志行，管理台「运行日志」页轮询此接口。

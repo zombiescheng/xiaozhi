@@ -54,6 +54,13 @@ type VoiceTTS interface {
 	SynthesizeWithVoice(ctx context.Context, text, voice string) (<-chan []byte, error)
 }
 
+// EngineTTS 可选能力：单次合成可指定 TTS 引擎/模型（如 edge / local/pocket），
+// 用于「智能体 TTS 方案」覆盖全局默认引擎。voice 为空表示沿用该引擎默认音色。
+// 不支持的实现只需实现基础 TTS（或 VoiceTTS），pipeline 会自动回退。
+type EngineTTS interface {
+	SynthesizeWithEngine(ctx context.Context, text, voice, engine string) (<-chan []byte, error)
+}
+
 // Voiceprint：PCM → 说话人 ID。M1/M2 只定义，不实现。
 type Voiceprint interface {
 	Capability

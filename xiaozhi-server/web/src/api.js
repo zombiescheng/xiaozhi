@@ -94,6 +94,7 @@ export const api = {
   agentBind: (agentId, deviceIds) => post('/api/admin/agents/bind', { agent_id: agentId, device_ids: deviceIds }),
   agentUnbind: (deviceIds) => post('/api/admin/agents/unbind', { device_ids: deviceIds }),
   agentDeviceMap: () => get('/api/admin/agents/device-map'),
+  agentOptions: () => get('/api/admin/agent-options'),
   logs: (limit) => get('/api/admin/logs?limit=' + (limit || 200)),
   logsClear: () => post('/api/admin/logs/clear', {}),
 }

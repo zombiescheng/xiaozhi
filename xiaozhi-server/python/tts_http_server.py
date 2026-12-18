@@ -548,6 +548,9 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(400, {"ok": False, "error": "text is required"})
                 return
             voice = data.get("voice") or VOICE
+            # 按请求指定 TTS 引擎（智能体级 TTS 方案）：不改全局激活项，
+            # 多个设备用不同引擎时可并发合成，互不干扰。空值沿用当前激活引擎。
+            engine_req = (data.get("engine") or "").strip()
             if not is_speakable(text):
                 # 纯标点片段：无法发音，返回空帧让 Go 侧继续下一段。
                 print(f"[tts] 跳过纯标点片段: {text!r}", flush=True)
@@ -568,10 +571,10 @@ class Handler(BaseHTTPRequestHandler):
                 # local 引擎走块级流式；edge 引擎无原生流式，整句合成后逐帧发。
                 # 注意：header 一经发出就不能再改状态码，故合成异常必须在流内
                 # 以 {"error":...} 行告知客户端（Go 侧 readStream 会据此终止）。
-                self._start_ndjson(REGISTRY.current_id() or ENGINE)
+                frames_iter, engine_used = REGISTRY.synthesize_stream_with(text, voice, engine_req)
+                self._start_ndjson(engine_used)
                 sent = 0
                 try:
-                    frames_iter = REGISTRY.synthesize_stream(text, voice)
                     for frame in frames_iter:
                         self._ndjson_line({"frame": base64.b64encode(frame).decode("ascii")})
                         sent += 1
@@ -584,12 +587,13 @@ class Handler(BaseHTTPRequestHandler):
                     self._end_ndjson()
                 return
 
-            frames = synthesize(text, voice)
+            frames, engine_used = REGISTRY.synthesize_with(text, voice, engine_req)
             self._json(200, {
                 "ok": True,
                 "frames": [base64.b64encode(f).decode("ascii") for f in frames],
                 "sample_rate": SAMPLE_RATE,
                 "voice": voice,
+                "engine": engine_used,
             })
         except Exception as e:
             traceback.print_exc()

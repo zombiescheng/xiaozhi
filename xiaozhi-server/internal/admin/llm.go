@@ -370,6 +370,15 @@ func (s *Server) llmSave(w http.ResponseWriter, r *http.Request) {
 	}
 	s.cfg.Capabilities.LLM = next
 
+	// 同步智能体渠道池：让新配置的渠道立即成为智能体可选项（旧实例由 Reload 内部关闭）。
+	if s.llmPool != nil {
+		specs := make([]capability.LLMChannelSpec, 0, len(next.Channels))
+		for _, ch := range next.Channels {
+			specs = append(specs, channelSpec(ch))
+		}
+		s.llmPool.Reload(context.Background(), specs)
+	}
+
 	backupLog := "未设置"
 	if backupName != "" {
 		backupLog = backupName

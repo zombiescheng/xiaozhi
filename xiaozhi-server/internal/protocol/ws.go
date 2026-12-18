@@ -125,6 +125,7 @@ func (s *WSServer) handle(w http.ResponseWriter, r *http.Request) {
 		sess.SetAgent(session.AgentContext{
 			ID: ag.ID, Name: ag.Name, SystemPrompt: ag.SystemPrompt,
 			Greeting: ag.Greeting, Voice: ag.Voice, MemoryTurns: ag.MemoryTurns,
+			LLMChannel: ag.LLMChannel, TTSEngine: ag.TTSEngine, Features: ag.Features,
 		})
 		log.Printf("[ws] 会话 %s 使用智能体 %s(%s)", sid, ag.Name, ag.ID)
 	}

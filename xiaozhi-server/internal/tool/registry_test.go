@@ -49,3 +49,34 @@ func TestRegisterSpecsAndCall(t *testing.T) {
 		t.Fatal("调用未注册工具应报错")
 	}
 }
+
+// 功能多选：SpecsFor 只返回勾选的工具；空列表 = 全部。
+func TestSpecsForFeatures(t *testing.T) {
+	r := NewRegistry()
+	for _, n := range []string{"music_play", "get_time", "get_weather", "get_news"} {
+		if err := r.Register(&dummyTool{name: n}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	all := r.Specs()
+	if len(all) != 4 {
+		t.Fatalf("全部工具应为 4: %d", len(all))
+	}
+	subset := r.SpecsFor([]string{"music_play", "get_news"})
+	if len(subset) != 2 {
+		t.Fatalf("勾选子集应为 2: %d", len(subset))
+	}
+	names := map[string]bool{}
+	for _, s := range subset {
+		names[s.Name] = true
+	}
+	if !names["music_play"] || !names["get_news"] || names["get_time"] {
+		t.Fatalf("子集内容错误: %+v", names)
+	}
+	if got := r.SpecsFor(nil); len(got) != 4 {
+		t.Fatalf("空列表应返回全部: %d", len(got))
+	}
+	if got := r.Names(); len(got) != 4 {
+		t.Fatalf("Names 应返回全部工具名: %+v", got)
+	}
+}

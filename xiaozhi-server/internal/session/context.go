@@ -43,6 +43,22 @@ type AgentContext struct {
 	Greeting     string // 设备接入后主动播报的欢迎语；空表示不播报
 	Voice        string // TTS 音色；空表示使用系统默认
 	MemoryTurns  int    // 记忆轮数；0 表示使用系统默认
+	LLMChannel   string // 指定 LLM 渠道 ID；空表示使用全局默认
+	TTSEngine    string // 指定 TTS 引擎 ID；空表示使用全局默认
+	Features     []string // 启用的功能(工具)名；nil 表示全部
+}
+
+// FeatureEnabled 判断某项功能是否启用。features 为空表示全部启用。
+func (a AgentContext) FeatureEnabled(name string) bool {
+	if len(a.Features) == 0 {
+		return true
+	}
+	for _, f := range a.Features {
+		if f == name {
+			return true
+		}
+	}
+	return false
 }
 
 // SetAgent WS 握手后写入智能体快照（连接建立阶段，单线程调用）。

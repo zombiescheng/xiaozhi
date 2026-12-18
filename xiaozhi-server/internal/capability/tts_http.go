@@ -35,6 +35,7 @@ import (
 type HTTPTTS struct {
 	url    string
 	voice  string
+	engine string // 全局默认引擎；智能体未指定时使用
 	client *http.Client
 }
 
@@ -45,22 +46,37 @@ func (t *HTTPTTS) Name() string { return "http" }
 func (t *HTTPTTS) Init(ctx context.Context, cfg Config) error {
 	t.url = GetStr(cfg, "url", "http://127.0.0.1:8002/tts")
 	t.voice = GetStr(cfg, "voice", "zh-CN-XiaoxiaoNeural")
+	t.engine = GetStr(cfg, "engine", "")
 	t.client = &http.Client{Timeout: 30 * time.Second}
 	return nil
 }
 func (t *HTTPTTS) Synthesize(ctx context.Context, text string) (<-chan []byte, error) {
-	return t.SynthesizeWithVoice(ctx, text, t.voice)
+	return t.SynthesizeWithEngine(ctx, text, t.voice, t.engine)
 }
 
-// SynthesizeWithVoice 用指定音色合成，供智能体级音色覆盖。voice 为空时回退到全局默认。
+// SynthesizeWithVoice 用指定音色合成，供智能体级音色覆盖。engine 沿用全局默认。
 func (t *HTTPTTS) SynthesizeWithVoice(ctx context.Context, text, voice string) (<-chan []byte, error) {
+	return t.SynthesizeWithEngine(ctx, text, voice, t.engine)
+}
+
+// SynthesizeWithEngine 用指定音色与引擎合成，供智能体级 TTS 方案覆盖。
+// voice / engine 为空时分别回退到全局默认音色 / 全局默认引擎。
+// 请求体带 engine 时，由 Python TTS 服务按请求选引擎（不改全局激活状态）。
+func (t *HTTPTTS) SynthesizeWithEngine(ctx context.Context, text, voice, engine string) (<-chan []byte, error) {
 	if t.client == nil {
 		return nil, fmt.Errorf("HTTPTTS 未初始化")
 	}
 	if strings.TrimSpace(voice) == "" {
 		voice = t.voice
 	}
-	body, _ := json.Marshal(map[string]any{"text": text, "voice": voice})
+	if strings.TrimSpace(engine) == "" {
+		engine = t.engine
+	}
+	reqBody := map[string]any{"text": text, "voice": voice}
+	if engine != "" {
+		reqBody["engine"] = engine
+	}
+	body, _ := json.Marshal(reqBody)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, t.url, bytes.NewReader(body))
 	if err != nil {
 		return nil, fmt.Errorf("构造 TTS 请求: %w", err)
@@ -192,4 +208,8 @@ func (t *HTTPTTS) readStream(ctx context.Context, resp *http.Response) (<-chan [
 
 func (t *HTTPTTS) Close() error { return nil }
 
-var _ TTS = (*HTTPTTS)(nil)
+var (
+	_ TTS       = (*HTTPTTS)(nil)
+	_ VoiceTTS  = (*HTTPTTS)(nil)
+	_ EngineTTS = (*HTTPTTS)(nil)
+)

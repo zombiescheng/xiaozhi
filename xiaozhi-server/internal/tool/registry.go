@@ -32,17 +32,44 @@ func (r *Registry) Register(t Tool) error {
 	return nil
 }
 
-// Specs 生成给 LLM 的 function_call 列表。
+// Specs 生成给 LLM 的 function_call 列表（全部工具）。
 func (r *Registry) Specs() []capability.ToolSpec {
+	return r.SpecsFor(nil)
+}
+
+// SpecsFor 按允许的功能名列表生成工具清单。
+// allowed 为空/nil 表示全部工具；否则只返回名字在 allowed 中的工具。
+// 智能体用此实现「功能多选」：未勾选的工具既不会下发给 LLM，也不会被调用。
+func (r *Registry) SpecsFor(allowed []string) []capability.ToolSpec {
+	filter := make(map[string]bool, len(allowed))
+	for _, a := range allowed {
+		if a != "" {
+			filter[a] = true
+		}
+	}
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	out := make([]capability.ToolSpec, 0, len(r.tools))
-	for _, t := range r.tools {
+	for name, t := range r.tools {
+		if len(filter) > 0 && !filter[name] {
+			continue
+		}
 		out = append(out, capability.ToolSpec{
-			Name:        t.Name(),
+			Name:        name,
 			Description: t.Description(),
 			Parameters:  t.InputSchema(),
 		})
+	}
+	return out
+}
+
+// Names 返回所有已注册工具名（供管理台展示可选功能列表）。
+func (r *Registry) Names() []string {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	out := make([]string, 0, len(r.tools))
+	for name := range r.tools {
+		out = append(out, name)
 	}
 	return out
 }

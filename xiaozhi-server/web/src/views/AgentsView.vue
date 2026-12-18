@@ -21,10 +21,17 @@ const templates = [
 const allDevices = ref([])
 const deviceMap = ref({})
 
+// 编辑表单可选项（来自运行时真实状态）
+const llmChannels = ref([])   // {id,name,model,provider}
+const ttsEngines = ref([])    // {id,name,type,note}
+const featureOptions = ref([]) // {id,name}
+
 const emptyForm = () => ({
   id: '', name: '', description: '',
   system_prompt: '', greeting: '', voice: '',
-  memory_turns: 0, wake_word: '', is_default: false,
+  memory_turns: 0, wake_word: '',
+  llm_channel: '', tts_engine: '', features: [],
+  is_default: false,
 })
 const form = ref(emptyForm())
 
@@ -36,12 +43,15 @@ function clearMsg() { msg.value = '' }
 
 async function load() {
   try {
-    const [a, act, dm] = await Promise.all([
-      api.agents(), api.activation(), api.agentDeviceMap(),
+    const [a, act, dm, opt] = await Promise.all([
+      api.agents(), api.activation(), api.agentDeviceMap(), api.agentOptions(),
     ])
     agents.value = a.agents || []
     allDevices.value = (act.devices || []).filter((d) => d.status === 'bound')
     deviceMap.value = dm.map || {}
+    llmChannels.value = opt.llm_channels || []
+    ttsEngines.value = opt.tts_engines || []
+    featureOptions.value = opt.features || []
     loaded.value = true
     if (!selectedId.value && agents.value.length) {
       select(agents.value[0])
@@ -54,13 +64,33 @@ async function load() {
   }
 }
 
+// 功能勾选：features 为空(nil)表示「全部」，界面上等价于全勾。
+function featuresOf(a) {
+  const ids = a.features || []
+  if (!ids.length) return featureOptions.value.map((f) => f.id)
+  return ids.slice()
+}
+function toggleFeature(id) {
+  const i = form.value.features.indexOf(id)
+  if (i >= 0) form.value.features.splice(i, 1)
+  else form.value.features.push(id)
+}
+function allFeaturesChecked() {
+  return featureOptions.value.length > 0 && form.value.features.length === featureOptions.value.length
+}
+function toggleAllFeatures() {
+  form.value.features = allFeaturesChecked() ? [] : featureOptions.value.map((f) => f.id)
+}
+
 function select(a) {
   selectedId.value = a.id
   form.value = {
     id: a.id, name: a.name, description: a.description || '',
     system_prompt: a.system_prompt || '', greeting: a.greeting || '',
     voice: a.voice || '', memory_turns: a.memory_turns || 0,
-    wake_word: a.wake_word || '', is_default: !!a.is_default,
+    wake_word: a.wake_word || '',
+    llm_channel: a.llm_channel || '', tts_engine: a.tts_engine || '',
+    features: featuresOf(a), is_default: !!a.is_default,
   }
   boundDevices.value = (a.devices || []).slice()
   clearMsg()
@@ -69,6 +99,8 @@ function select(a) {
 function newAgent() {
   selectedId.value = ''
   form.value = emptyForm()
+  // 新建默认全勾所有功能
+  form.value.features = featureOptions.value.map((f) => f.id)
   boundDevices.value = []
   clearMsg()
 }
@@ -96,6 +128,8 @@ async function save() {
       system_prompt: form.value.system_prompt, greeting: form.value.greeting,
       voice: form.value.voice, memory_turns: Number(form.value.memory_turns) || 0,
       wake_word: form.value.wake_word,
+      llm_channel: form.value.llm_channel, tts_engine: form.value.tts_engine,
+      features: form.value.features.slice(),
     }
     let id = form.value.id
     if (id) {
@@ -212,6 +246,45 @@ onMounted(load)
 
         <div class="field-row">
           <div class="field">
+            <label>使用 LLM 模型 <span class="hint">已接入渠道</span></label>
+            <select v-model="form.llm_channel" class="input">
+              <option value="">全局默认（管理台 LLM 配置的主用渠道）</option>
+              <option v-for="c in llmChannels" :key="c.id" :value="c.id">
+                {{ c.name }} · {{ c.model }}
+              </option>
+            </select>
+            <div class="hint" style="margin-top:4px">选中的渠道会专门服务本智能体，不再走主备切换；留空则用全局默认。</div>
+          </div>
+          <div class="field">
+            <label>TTS 方案 <span class="hint">引擎/模型</span></label>
+            <select v-model="form.tts_engine" class="input">
+              <option value="">全局默认（管理台「语音合成」当前引擎）</option>
+              <option v-for="e in ttsEngines" :key="e.id" :value="e.id">
+                {{ e.name || e.id }}<template v-if="e.note"> — {{ e.note }}</template>
+              </option>
+            </select>
+            <div class="hint" style="margin-top:4px">不同设备可同时用不同引擎，互不干扰；本地引擎首次使用需加载模型。</div>
+          </div>
+        </div>
+
+        <div class="field">
+          <label>启用功能 <span class="hint">该智能体可使用的工具，默认全选</span></label>
+          <div class="feature-grid">
+            <label class="feature-item">
+              <input type="checkbox" :checked="allFeaturesChecked()" @change="toggleAllFeatures" />
+              <span class="feat-name">全选</span>
+            </label>
+            <label v-for="f in featureOptions" :key="f.id" class="feature-item">
+              <input type="checkbox" :checked="form.features.includes(f.id)" @change="toggleFeature(f.id)" />
+              <span class="feat-name">{{ f.name }}</span>
+              <span class="feat-id">{{ f.id }}</span>
+            </label>
+          </div>
+          <div class="hint" style="margin-top:4px">未勾选的工具不会提供给模型，即使模型请求调用也会被拦截。全不选等价于全部启用。</div>
+        </div>
+
+        <div class="field-row">
+          <div class="field">
             <label>TTS 音色</label>
             <input v-model="form.voice" class="input" placeholder="留空用系统默认，如 zh-CN-XiaoxiaoNeural" />
           </div>
@@ -293,6 +366,17 @@ onMounted(load)
   padding: 5px 11px; border-radius: 6px; font-size: 12px; cursor: pointer;
 }
 .tpl-btn:hover { background: var(--brand-soft); }
+.feature-grid {
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); gap: 8px;
+  padding: 10px; border: 1px solid var(--line); border-radius: 8px; background: #fafafa;
+}
+.feature-item {
+  display: flex; align-items: center; gap: 6px; padding: 7px 9px; cursor: pointer;
+  border: 1px solid var(--line); border-radius: 6px; background: #fff; font-size: 13px;
+}
+.feature-item:hover { border-color: #93c5fd; }
+.feat-name { font-weight: 500; }
+.feat-id { margin-left: auto; color: #9ca3af; font-size: 11px; }
 .device-list { margin-top: 10px; max-height: 300px; overflow-y: auto; border: 1px solid var(--line); border-radius: 8px; }
 .device-item {
   display: flex; align-items: center; gap: 9px; padding: 9px 11px;

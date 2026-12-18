@@ -387,3 +387,25 @@ class EngineRegistry:
         if adapter is None:
             raise RuntimeError("没有可用的 TTS 引擎")
         return adapter.synthesize_stream(text, voice)
+
+    def adapter_by_id(self, engine_id):
+        """按 id 取引擎适配器（不改变当前激活项）。"""
+        with self._lock:
+            return self.adapters.get(engine_id)
+
+    def synthesize_with(self, text, voice, engine_id):
+        """用指定引擎合成（按请求选引擎，不改全局激活状态）。
+
+        引擎不存在时回退到当前激活引擎，避免智能体选了失效引擎就哑掉。
+        """
+        adapter = self.adapter_by_id(engine_id) if engine_id else None
+        if adapter is None:
+            return self.synthesize(text, voice), (self.current_id() or "edge")
+        return adapter.synthesize(text, voice), engine_id
+
+    def synthesize_stream_with(self, text, voice, engine_id):
+        """用指定引擎流式合成，返回 (帧迭代器, 实际使用的引擎 id)。"""
+        adapter = self.adapter_by_id(engine_id) if engine_id else None
+        if adapter is None:
+            return self.synthesize_stream(text, voice), (self.current_id() or "edge")
+        return adapter.synthesize_stream(text, voice), engine_id

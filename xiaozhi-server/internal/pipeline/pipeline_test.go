@@ -333,3 +333,41 @@ func TestSpeakGreeting(t *testing.T) {
 		t.Fatalf("nil sender 应安全跳过: %v", err)
 	}
 }
+
+// recordingTTS 记录最后一次请求的音色/引擎，验证 synthesize 的智能体覆盖逻辑。
+type recordingTTS struct{ voice, engine string }
+
+func (r *recordingTTS) Kind() capability.Kind { return capability.KindTTS }
+func (r *recordingTTS) Name() string          { return "recording" }
+func (r *recordingTTS) Init(context.Context, capability.Config) error { return nil }
+func (r *recordingTTS) Close() error                                  { return nil }
+func (r *recordingTTS) Synthesize(ctx context.Context, text string) (<-chan []byte, error) {
+	return r.SynthesizeWithEngine(ctx, text, "", "")
+}
+func (r *recordingTTS) SynthesizeWithVoice(ctx context.Context, text, voice string) (<-chan []byte, error) {
+	return r.SynthesizeWithEngine(ctx, text, voice, "")
+}
+func (r *recordingTTS) SynthesizeWithEngine(ctx context.Context, text, voice, engine string) (<-chan []byte, error) {
+	r.voice, r.engine = voice, engine
+	out := make(chan []byte, 1)
+	out <- []byte("opus")
+	close(out)
+	return out, nil
+}
+
+// 智能体的 TTS 引擎/音色应透传到 EngineTTS；空值原样传下去由实现层回退全局默认。
+func TestSynthesizeAgentEngineAndVoice(t *testing.T) {
+	r := &recordingTTS{}
+	sess := session.NewContext("dev", "s-tts")
+	sess.SetAgent(session.AgentContext{Voice: "zh-CN-YunxiNeural", TTSEngine: "local/pocket"})
+	p := New(nil, nil, audio.NewNoopCodec(), nil, 5)
+	stream, err := p.synthesize(context.Background(), r, sess, "你好")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range stream {
+	}
+	if r.voice != "zh-CN-YunxiNeural" || r.engine != "local/pocket" {
+		t.Fatalf("引擎/音色未透传: voice=%q engine=%q", r.voice, r.engine)
+	}
+}

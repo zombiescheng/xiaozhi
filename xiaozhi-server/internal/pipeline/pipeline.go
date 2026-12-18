@@ -30,6 +30,7 @@ type Sender interface {
 type Pipeline struct {
 	caps        *capability.Registry
 	tools       *tool.Registry
+	llmPool     *capability.LLMPool // 智能体可选 LLM 渠道池；nil 时始终用全局路由
 	codec       audio.Codec
 	sender      Sender
 	memoryTurns int
@@ -97,6 +98,12 @@ func New(caps *capability.Registry, tools *tool.Registry, codec audio.Codec, sen
 	}
 }
 
+// SetLLMPool 注入智能体可选 LLM 渠道池。nil 时所有智能体都用全局路由（向后兼容）。
+func (p *Pipeline) SetLLMPool(pool *capability.LLMPool) *Pipeline {
+	p.llmPool = pool
+	return p
+}
+
 // SetMusicAudio 注入音乐转码能力。nil 表示不支持点歌出声（只下发 play_url）。
 func (p *Pipeline) SetMusicAudio(m capability.MusicAudio) *Pipeline {
 	p.musicAudio = m
@@ -125,16 +132,32 @@ func (p *Pipeline) WithSender(sender Sender) *Pipeline {
 }
 
 func (p *Pipeline) asr() (capability.ASR, error) { return p.caps.GetASR() }
-func (p *Pipeline) llm() (capability.LLM, error) { return p.caps.GetLLM() }
 func (p *Pipeline) tts() (capability.TTS, error) { return p.caps.GetTTS() }
 
-// synthesize 按会话绑定的智能体音色合成一句话。
-// 智能体未指定音色、或 TTS 实现不支持请求级音色时，回退到全局默认音色。
+// llmFor 按智能体选择的渠道返回 LLM；未指定/渠道不可用时回退全局路由（原主备）。
+func (p *Pipeline) llmFor(sess *session.Context) (capability.LLM, error) {
+	ag := sess.GetAgent()
+	if p.llmPool != nil && ag.LLMChannel != "" {
+		if l, ok := p.llmPool.Get(ag.LLMChannel); ok {
+			return l, nil
+		}
+		log.Printf("[pipeline] 会话 %s 智能体指定渠道 %s 不可用，回退全局默认", sess.SessionID, ag.LLMChannel)
+	}
+	return p.caps.GetLLM()
+}
+
+// synthesize 按会话绑定的智能体音色与 TTS 引擎合成一句话。
+// 优先级：智能体 TTS 引擎/音色 → 全局默认；实现不支持请求级参数时自动回退。
 func (p *Pipeline) synthesize(ctx context.Context, tts capability.TTS, sess *session.Context, text string) (<-chan []byte, error) {
-	voice := sess.GetAgent().Voice
-	if voice != "" {
+	ag := sess.GetAgent()
+	if ag.TTSEngine != "" {
+		if et, ok := tts.(capability.EngineTTS); ok {
+			return et.SynthesizeWithEngine(ctx, text, ag.Voice, ag.TTSEngine)
+		}
+	}
+	if ag.Voice != "" {
 		if vt, ok := tts.(capability.VoiceTTS); ok {
-			return vt.SynthesizeWithVoice(ctx, text, voice)
+			return vt.SynthesizeWithVoice(ctx, text, ag.Voice)
 		}
 	}
 	return tts.Synthesize(ctx, text)
@@ -527,7 +550,7 @@ func (p *Pipeline) run(parent context.Context, sess *session.Context, audioIn []
 			return err
 		}
 	}
-	llm, err := p.llm()
+	llm, err := p.llmFor(sess)
 	if err != nil {
 		return err
 	}
@@ -660,7 +683,8 @@ func (p *Pipeline) run(parent context.Context, sess *session.Context, audioIn []
 	// 3. 构造 LLM 请求：system prompt（含 speaker_id 分支）+ 历史 + 工具列表
 	t = time.Now()
 	messages := buildMessages(sess, text, speakerID)
-	toolSpecs := p.tools.Specs()
+	// 功能多选：只把智能体勾选的工具下发给 LLM。features 为空表示全部。
+	toolSpecs := p.tools.SpecsFor(sess.GetAgent().Features)
 	tm.setBuild(time.Since(t))
 
 	// 4. TTS 流水线：LLM 边出字边分句 → 后台串行合成 → 音频队列按序下发。
@@ -926,7 +950,15 @@ func (p *Pipeline) run(parent context.Context, sess *session.Context, audioIn []
 			callRec := history.ToolCallRecord{Name: call.Name, Args: string(argsJSON)}
 			var content string
 			toolStart := time.Now()
-			res, callErr := p.tools.Call(ctx, call.Name, call.Arguments, sess)
+			var res tool.Result
+			var callErr error
+			// 功能多选：即使 LLM 幻觉调用了未勾选的工具，也在此拦下，不允许执行。
+			if !sess.GetAgent().FeatureEnabled(call.Name) {
+				callErr = fmt.Errorf("功能「%s」未在当前智能体中启用", call.Name)
+				log.Printf("[pipeline] 会话 %s 拦截未启用的工具调用: %s", sess.SessionID, call.Name)
+			} else {
+				res, callErr = p.tools.Call(ctx, call.Name, call.Arguments, sess)
+			}
 			toolDur := time.Since(toolStart)
 			tm.addTool(call.Name, toolDur)
 			if callErr != nil {

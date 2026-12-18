@@ -30,6 +30,9 @@ type Agent struct {
 	Voice        string `json:"voice"`         // TTS 音色；空表示使用系统默认
 	MemoryTurns  int    `json:"memory_turns"`  // 记忆轮数；0 表示使用系统默认
 	WakeWord     string `json:"wake_word"`     // 唤醒词（展示用，实际由固件处理）
+	LLMChannel   string `json:"llm_channel"`   // LLM 渠道 ID；空表示使用全局默认（原主用）
+	TTSEngine    string `json:"tts_engine"`    // TTS 引擎 ID（edge / local/pocket…）；空表示全局默认
+	Features     []string `json:"features"`    // 启用的功能(工具)名；nil/空表示全部
 	IsDefault    bool   `json:"is_default"`
 	CreatedAt    string `json:"created_at"`
 	UpdatedAt    string `json:"updated_at"`
@@ -61,10 +64,12 @@ func (m *Manager) EnsureDefault() error {
 		return nil
 	}
 	now := time.Now().Format(time.RFC3339)
+	// 默认智能体三个新字段留空 = 沿用全局默认（LLM 全局默认 / TTS 全局引擎 / 全部功能），
+	// 保证老部署升级后行为完全不变。
 	_, err = m.db.Exec(`INSERT INTO agents
-		(id,name,description,system_prompt,greeting,voice,memory_turns,wake_word,is_default,created_at,updated_at)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
-		defaultID, "小智", "默认智能体，使用系统内置人设", "", "", "", 0, "小智", 1, now, now)
+		(id,name,description,system_prompt,greeting,voice,memory_turns,wake_word,llm_channel,tts_engine,features,is_default,created_at,updated_at)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		defaultID, "小智", "默认智能体，使用系统内置人设", "", "", "", 0, "小智", "", "", "", 1, now, now)
 	if err != nil {
 		return fmt.Errorf("创建默认智能体: %w", err)
 	}
@@ -73,8 +78,9 @@ func (m *Manager) EnsureDefault() error {
 
 // List 返回全部智能体（按创建时间倒序，默认智能体优先）。
 func (m *Manager) List() ([]Agent, error) {
-	rows, err := m.db.Query(`SELECT a.id,a.name,a.description,a.system_prompt,a.greeting,a.voice,
-		a.memory_turns,a.wake_word,a.is_default,a.created_at,a.updated_at,
+	rows, err := m.db.Query(`SELECT a.id,a.name,a.description,a.system_prompt,a.greeting,
+		a.voice,a.memory_turns,a.wake_word,a.llm_channel,a.tts_engine,a.features,
+		a.is_default,a.created_at,a.updated_at,
 		(SELECT COUNT(*) FROM agent_devices d WHERE d.agent_id=a.id)
 		FROM agents a ORDER BY a.is_default DESC, a.created_at DESC`)
 	if err != nil {
@@ -85,24 +91,58 @@ func (m *Manager) List() ([]Agent, error) {
 	for rows.Next() {
 		var a Agent
 		var isDefault int
+		var featuresCSV string
 		if err := rows.Scan(&a.ID, &a.Name, &a.Description, &a.SystemPrompt, &a.Greeting, &a.Voice,
-			&a.MemoryTurns, &a.WakeWord, &isDefault, &a.CreatedAt, &a.UpdatedAt, &a.DeviceCount); err != nil {
+			&a.MemoryTurns, &a.WakeWord, &a.LLMChannel, &a.TTSEngine, &featuresCSV,
+			&isDefault, &a.CreatedAt, &a.UpdatedAt, &a.DeviceCount); err != nil {
 			return nil, fmt.Errorf("扫描智能体记录: %w", err)
 		}
 		a.IsDefault = isDefault == 1
+		a.Features = parseFeatures(featuresCSV)
 		out = append(out, a)
 	}
 	return out, rows.Err()
+}
+
+// parseFeatures 把 CSV 列转成功能名列表；空串表示"全部"，返回 nil。
+func parseFeatures(csv string) []string {
+	if strings.TrimSpace(csv) == "" {
+		return nil
+	}
+	parts := strings.Split(csv, ",")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if p = strings.TrimSpace(p); p != "" {
+			out = append(out, p)
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// joinFeatures 把功能列表转成 CSV 存储；nil/空表示"全部"，存空串。
+func joinFeatures(features []string) string {
+	clean := make([]string, 0, len(features))
+	for _, f := range features {
+		if f = strings.TrimSpace(f); f != "" {
+			clean = append(clean, f)
+		}
+	}
+	return strings.Join(clean, ",")
 }
 
 // Get 按 ID 返回智能体，含已绑定设备列表。
 func (m *Manager) Get(id string) (Agent, error) {
 	var a Agent
 	var isDefault int
+	var featuresCSV string
 	err := m.db.QueryRow(`SELECT id,name,description,system_prompt,greeting,voice,memory_turns,
-		wake_word,is_default,created_at,updated_at FROM agents WHERE id=?`, id).
+		wake_word,llm_channel,tts_engine,features,is_default,created_at,updated_at FROM agents WHERE id=?`, id).
 		Scan(&a.ID, &a.Name, &a.Description, &a.SystemPrompt, &a.Greeting, &a.Voice,
-			&a.MemoryTurns, &a.WakeWord, &isDefault, &a.CreatedAt, &a.UpdatedAt)
+			&a.MemoryTurns, &a.WakeWord, &a.LLMChannel, &a.TTSEngine, &featuresCSV,
+			&isDefault, &a.CreatedAt, &a.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return a, errors.New("智能体不存在")
 	}
@@ -110,6 +150,7 @@ func (m *Manager) Get(id string) (Agent, error) {
 		return a, fmt.Errorf("查询智能体: %w", err)
 	}
 	a.IsDefault = isDefault == 1
+	a.Features = parseFeatures(featuresCSV)
 	devices, err := m.Devices(id)
 	if err != nil {
 		return a, err
@@ -169,10 +210,10 @@ func (m *Manager) Create(in Agent) (Agent, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	_, err = m.db.Exec(`INSERT INTO agents
-		(id,name,description,system_prompt,greeting,voice,memory_turns,wake_word,is_default,created_at,updated_at)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
+		(id,name,description,system_prompt,greeting,voice,memory_turns,wake_word,llm_channel,tts_engine,features,is_default,created_at,updated_at)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		id, in.Name, in.Description, in.SystemPrompt, in.Greeting, in.Voice,
-		in.MemoryTurns, in.WakeWord, 0, now, now)
+		in.MemoryTurns, in.WakeWord, in.LLMChannel, in.TTSEngine, joinFeatures(in.Features), 0, now, now)
 	if err != nil {
 		return in, fmt.Errorf("创建智能体: %w", err)
 	}
@@ -191,9 +232,10 @@ func (m *Manager) Update(in Agent) (Agent, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	res, err := m.db.Exec(`UPDATE agents SET name=?,description=?,system_prompt=?,greeting=?,
-		voice=?,memory_turns=?,wake_word=?,updated_at=? WHERE id=?`,
+		voice=?,memory_turns=?,wake_word=?,llm_channel=?,tts_engine=?,features=?,updated_at=? WHERE id=?`,
 		in.Name, in.Description, in.SystemPrompt, in.Greeting, in.Voice,
-		in.MemoryTurns, in.WakeWord, time.Now().Format(time.RFC3339), in.ID)
+		in.MemoryTurns, in.WakeWord, in.LLMChannel, in.TTSEngine, joinFeatures(in.Features),
+		time.Now().Format(time.RFC3339), in.ID)
 	if err != nil {
 		return in, fmt.Errorf("更新智能体: %w", err)
 	}
@@ -330,18 +372,19 @@ func (m *Manager) ForDevice(deviceID string) Agent {
 	}
 	var a Agent
 	var isDefault int
+	var featuresCSV string
 	err := m.db.QueryRow(`SELECT a.id,a.name,a.description,a.system_prompt,a.greeting,a.voice,
-		a.memory_turns,a.wake_word,a.is_default
+		a.memory_turns,a.wake_word,a.llm_channel,a.tts_engine,a.features,a.is_default
 		FROM agents a LEFT JOIN agent_devices d ON d.agent_id=a.id
 		WHERE d.device_id=? LIMIT 1`, deviceID).
 		Scan(&a.ID, &a.Name, &a.Description, &a.SystemPrompt, &a.Greeting, &a.Voice,
-			&a.MemoryTurns, &a.WakeWord, &isDefault)
+			&a.MemoryTurns, &a.WakeWord, &a.LLMChannel, &a.TTSEngine, &featuresCSV, &isDefault)
 	if err != nil {
 		// 未显式绑定：查默认智能体。
-		err = m.db.QueryRow(`SELECT id,name,description,system_prompt,greeting,voice,memory_turns,wake_word
-			FROM agents WHERE is_default=1 LIMIT 1`).
+		err = m.db.QueryRow(`SELECT id,name,description,system_prompt,greeting,voice,memory_turns,wake_word,
+			llm_channel,tts_engine,features FROM agents WHERE is_default=1 LIMIT 1`).
 			Scan(&a.ID, &a.Name, &a.Description, &a.SystemPrompt, &a.Greeting, &a.Voice,
-				&a.MemoryTurns, &a.WakeWord)
+				&a.MemoryTurns, &a.WakeWord, &a.LLMChannel, &a.TTSEngine, &featuresCSV)
 		if err != nil {
 			return fallback
 		}
@@ -349,6 +392,7 @@ func (m *Manager) ForDevice(deviceID string) Agent {
 	} else {
 		a.IsDefault = isDefault == 1
 	}
+	a.Features = parseFeatures(featuresCSV)
 	return a
 }
 

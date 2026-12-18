@@ -6,12 +6,88 @@ import (
 	"strings"
 
 	"github.com/local/xiaozhi-server/internal/agent"
+	"github.com/local/xiaozhi-server/internal/capability"
 )
 
 // SetAgents 注入智能体管理器。
 func (s *Server) SetAgents(m *agent.Manager) *Server {
 	s.agents = m
 	return s
+}
+
+// SetLLMPool 注入 LLM 渠道池，供管理台列出可选项并在配置热更新时同步。
+func (s *Server) SetLLMPool(p *capability.LLMPool) *Server {
+	s.llmPool = p
+	return s
+}
+
+// agentOptions GET /api/admin/agent-options —— 智能体编辑表单的可选项：
+// 已接入的 LLM 渠道、可选 TTS 方案、可勾选的功能。数据均来自运行时真实状态。
+func (s *Server) agentOptions(w http.ResponseWriter, r *http.Request) {
+	// LLM 渠道：来自当前配置（含 ID/名称/模型/供应商），前端据此下拉。
+	s.mu.RLock()
+	channels := make([]map[string]any, 0)
+	for _, ch := range s.cfg.Capabilities.LLM.Channels {
+		channels = append(channels, map[string]any{
+			"id": ch.ID, "name": ch.Name, "model": ch.Model,
+			"provider": ch.Provider, "is_mock": ch.IsMock(),
+		})
+	}
+	s.mu.RUnlock()
+
+	// TTS 方案：来自 Python TTS 服务注册表；不可达时给出兜底列表，保证表单可用。
+	engines := []map[string]any{
+		{"id": "edge", "name": "Edge TTS（微软在线）", "type": "edge", "note": "需外网 · 音色丰富"},
+	}
+	if res, err := s.ttsCall(http.MethodGet, "/engines", nil); err == nil {
+		if list, ok := res["engines"].([]any); ok && len(list) > 0 {
+			engines = make([]map[string]any, 0, len(list))
+			for _, raw := range list {
+				if e, ok := raw.(map[string]any); ok {
+					engines = append(engines, map[string]any{
+						"id": e["id"], "name": e["name"], "type": e["type"],
+						"note": e["note"], "active": e["active"],
+					})
+				}
+			}
+		}
+	}
+
+	// 功能：来自已注册工具清单，展示名做中文映射。
+	toolNames := s.tools.Names()
+	features := make([]map[string]any, 0, len(toolNames))
+	labels := map[string]string{
+		"music_play": "听歌", "get_time": "查时间", "get_weather": "查天气", "get_news": "查新闻",
+	}
+	// 按固定顺序输出，保证界面稳定。
+	order := []string{"music_play", "get_time", "get_weather", "get_news"}
+	seen := make(map[string]bool, len(toolNames))
+	for _, n := range toolNames {
+		seen[n] = true
+	}
+	for _, n := range order {
+		if seen[n] {
+			label := labels[n]
+			if label == "" {
+				label = n
+			}
+			features = append(features, map[string]any{"id": n, "name": label})
+		}
+	}
+	ordered := make(map[string]bool, len(order))
+	for _, n := range order {
+		ordered[n] = true
+	}
+	for _, n := range toolNames {
+		if !seen[n] || ordered[n] {
+			continue
+		}
+		features = append(features, map[string]any{"id": n, "name": labels[n]})
+	}
+
+	writeJSON(w, map[string]any{
+		"ok": true, "llm_channels": channels, "tts_engines": engines, "features": features,
+	})
 }
 
 // agentsList GET /api/admin/agents —— 智能体列表（含设备数）。

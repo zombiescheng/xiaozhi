@@ -134,3 +134,43 @@ func TestDeviceBinding(t *testing.T) {
 		t.Fatal("删除智能体后设备未回归默认")
 	}
 }
+
+// 智能体的 LLM 渠道 / TTS 方案 / 功能多选字段必须完整落库并回读。
+func TestAgentCapabilityFields(t *testing.T) {
+	m := newTestManager(t)
+	created, err := m.Create(Agent{
+		Name:       "高级助手",
+		LLMChannel: "ch-deepseek",
+		TTSEngine:  "local/pocket",
+		Features:   []string{"music_play", "get_news"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := m.Get(created.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.LLMChannel != "ch-deepseek" || got.TTSEngine != "local/pocket" {
+		t.Fatalf("渠道/引擎未落库: %+v", got)
+	}
+	if len(got.Features) != 2 || got.Features[0] != "music_play" || got.Features[1] != "get_news" {
+		t.Fatalf("功能列表未落库: %+v", got.Features)
+	}
+	// ForDevice 快照也要带上新字段（走设备绑定路径）。
+	_ = m.Bind(created.ID, []string{"DEV-CAP"})
+	dev := m.ForDevice("DEV-CAP")
+	if dev.LLMChannel != "ch-deepseek" || dev.TTSEngine != "local/pocket" || len(dev.Features) != 2 {
+		t.Fatalf("ForDevice 丢失能力字段: %+v", dev)
+	}
+	// 清空功能 = 全部（存空串，回读 nil）。
+	created.Features = nil
+	created.LLMChannel = ""
+	updated, err := m.Update(created)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(updated.Features) != 0 || updated.LLMChannel != "" {
+		t.Fatalf("清空功能应回读为空: %+v", updated)
+	}
+}

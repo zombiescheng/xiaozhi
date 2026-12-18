@@ -76,6 +76,15 @@ func main() {
 	}
 	mustSelect(caps, capability.KindLLM, llmRouter.Name())
 
+	// LLM 渠道池：把每个已配置渠道都实例化，供智能体按 ID 精准选用（不再走主备切换）。
+	// 未指定渠道的智能体仍用上面的全局路由，保持既有行为。
+	llmSpecs := make([]capability.LLMChannelSpec, 0, len(cfg.Capabilities.LLM.Channels))
+	for _, ch := range cfg.Capabilities.LLM.Channels {
+		llmSpecs = append(llmSpecs, channelSpec(ch))
+	}
+	llmPool := capability.NewLLMPool(ctx, llmSpecs)
+	defer llmPool.Close()
+
 	initCfg := map[capability.Kind]capability.Config{
 		capability.KindASR: capability.Config(cfg.Capabilities.ASR.AsMap()),
 		capability.KindLLM: nil, // 路由内部渠道已在 buildLLMRouter 中初始化
@@ -203,7 +212,8 @@ func main() {
 	// 走对话同一条音频通道下发给设备 —— 普通固件也能出声，无需音乐固件。
 	musicAudio := capability.NewMusicAudioHTTP("http://127.0.0.1:8002")
 	pipe := pipeline.New(caps, tools, codec, nil, cfg.Session.MemoryTurns).
-		SetHistory(histStore).SetVAD(vadClient).SetMusicAudio(musicAudio).SetMusicCalls(callStore)
+		SetHistory(histStore).SetVAD(vadClient).SetMusicAudio(musicAudio).SetMusicCalls(callStore).
+		SetLLMPool(llmPool)
 
 	// ---------- 设备自报验证码绑定（强制开启，所有设备必须先绑定） ----------
 	activationMgr := activation.New(db, cfg.Activation.Message)
@@ -239,7 +249,8 @@ func main() {
 		SetWeather(weatherHolder, ipLocator, wcfg).
 		SetNews(newsHolder, cfg.News).
 		SetActivation(activationMgr).
-		SetAgents(agentMgr)
+		SetAgents(agentMgr).
+		SetLLMPool(llmPool)
 	management := http.NewServeMux()
 	adminAPI.Register(management)
 

@@ -152,6 +152,9 @@ func (d *DB) init() error {
 			voice TEXT NOT NULL DEFAULT '',
 			memory_turns INTEGER NOT NULL DEFAULT 0,
 			wake_word TEXT NOT NULL DEFAULT '',
+			llm_channel TEXT NOT NULL DEFAULT '',
+			tts_engine TEXT NOT NULL DEFAULT '',
+			features TEXT NOT NULL DEFAULT '',
 			is_default INTEGER NOT NULL DEFAULT 0,
 			created_at TEXT NOT NULL,
 			updated_at TEXT NOT NULL
@@ -167,6 +170,46 @@ func (d *DB) init() error {
 	} {
 		if _, err := d.Exec(ddl); err != nil {
 			return fmt.Errorf("建表失败: %w", err)
+		}
+	}
+	// agents 表新增列（旧库升级）：CREATE TABLE IF NOT EXISTS 不会给已存在的表补列，
+	// 用 ADD COLUMN 幂等迁移。新增列均有 DEFAULT，旧行自动获得默认值，
+	// 语义为空 = 沿用全局默认（原主用 LLM / 全局 TTS 引擎 / 全部功能）。
+	if err := d.ensureColumns("agents", map[string]string{
+		"llm_channel": "TEXT NOT NULL DEFAULT ''",
+		"tts_engine":  "TEXT NOT NULL DEFAULT ''",
+		"features":    "TEXT NOT NULL DEFAULT ''",
+	}); err != nil {
+		return fmt.Errorf("迁移 agents 表: %w", err)
+	}
+	return nil
+}
+
+// ensureColumns 给表补齐缺失的列（幂等）。colDefs: 列名 → 列定义（含 DEFAULT）。
+func (d *DB) ensureColumns(table string, colDefs map[string]string) error {
+	rows, err := d.Query("PRAGMA table_info(" + quoteTable(table) + ")")
+	if err != nil {
+		return err
+	}
+	exists := make(map[string]bool)
+	for rows.Next() {
+		var cid int
+		var name, typ string
+		var notnull, pk int
+		var dflt any
+		if err := rows.Scan(&cid, &name, &typ, &notnull, &dflt, &pk); err != nil {
+			rows.Close()
+			return err
+		}
+		exists[name] = true
+	}
+	rows.Close()
+	for col, def := range colDefs {
+		if exists[col] {
+			continue
+		}
+		if _, err := d.Exec("ALTER TABLE " + quoteTable(table) + " ADD COLUMN " + col + " " + def); err != nil {
+			return fmt.Errorf("添加列 %s: %w", col, err)
 		}
 	}
 	return nil
