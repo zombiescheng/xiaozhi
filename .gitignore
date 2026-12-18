@@ -56,3 +56,5 @@ xiaozhi-server/third_party/
 .idea/
 .vscode/
 .DS_Store
+
+/shell
