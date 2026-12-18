@@ -1,6 +1,5 @@
 <script setup>
 import { onMounted, onUnmounted, ref } from 'vue'
-import { state } from '../store'
 import { api } from '../api'
 
 const activation = ref({ message: '', devices: [] })
@@ -68,26 +67,6 @@ onUnmounted(() => clearInterval(timer))
 
 <template>
   <div>
-    <div class="card panel">
-      <h2>在线设备 <span class="tag">{{ state.deviceCount }} 台</span></h2>
-      <table>
-        <thead><tr><th>会话 ID</th><th>设备 ID</th><th>状态</th><th>上行帧</th><th>下行帧</th><th>在线时长</th></tr></thead>
-        <tbody>
-          <tr v-for="d in state.devices" :key="d.session_id">
-            <td><code>{{ d.session_id }}</code></td>
-            <td>{{ d.device_id || '—' }}</td>
-            <td><span class="pill" :class="d.state === 'idle' ? 'off' : 'on'">{{ d.state }}</span></td>
-            <td>{{ d.frames_up }}</td>
-            <td>{{ d.frames_down }}</td>
-            <td>{{ d.duration_sec }}s</td>
-          </tr>
-        </tbody>
-      </table>
-      <div v-if="!state.devices.length" class="empty">
-        <div class="big">▣</div>暂无设备连接<br /><span class="sub">运行 test/keep_device_online.py 模拟一台设备后这里会实时显示</span>
-      </div>
-    </div>
-
     <div class="card panel">
       <h2>
         设备绑定（验证码自报）
