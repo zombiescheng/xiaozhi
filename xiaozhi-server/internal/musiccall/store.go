@@ -1,19 +1,18 @@
 // Package musiccall 提供音乐工具（music_play）调用的结构化日志。
-// 与对话历史（history）完全独立：单独文件、单独容量、单独清空，
+// 与对话历史（history）共用 SQLite 库但独立表、独立容量、独立清空，
 // 只记录点歌相关字段，便于管理台「调用日志」直接查询与统计。
-// 设计原则：零依赖、追加写 JSONL、并发安全、重启从文件恢复。
+// M4：从 JSONL 迁移到 SQLite，公开 API 保持不变。
 package musiccall
 
 import (
-	"bufio"
-	"encoding/json"
+	"database/sql"
 	"fmt"
-	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/local/xiaozhi-server/internal/store"
 )
 
 // Record 一次 music_play 调用。成功失败按「服务端链路」判定：
@@ -37,27 +36,43 @@ type Record struct {
 	DurationMS int64     `json:"duration_ms"`
 	PlayURL    string    `json:"play_url,omitempty"` // /api/stream/{id}
 	StreamID   string    `json:"stream_id,omitempty"`
+	seq        int64     // 内存排序用，不出现在 JSON
 }
 
 // Store 调用日志存储。
 type Store struct {
 	mu      sync.RWMutex
-	path    string
+	db      *store.DB
 	records []Record
 	max     int
 	seq     uint64
 }
 
-// New 创建存储并从文件恢复。path 为空表示仅内存（不持久化）。
+// New 创建存储并连接 SQLite。path 为库文件路径；空表示仅内存（不持久化）。
+// 签名与旧版一致 (path, max)。
 func New(path string, maxRecords int) (*Store, error) {
+	if path == "" {
+		return NewWithDB(nil, maxRecords)
+	}
+	db, err := store.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	s, err := NewWithDB(db, maxRecords)
+	if err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	return s, nil
+}
+
+// NewWithDB 用共享的数据库连接创建存储（装配层使用）。
+func NewWithDB(db *store.DB, maxRecords int) (*Store, error) {
 	if maxRecords <= 0 {
 		maxRecords = 2000
 	}
-	s := &Store{path: path, max: maxRecords}
-	if path != "" {
-		if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
-			return nil, fmt.Errorf("创建音乐调用日志目录: %w", err)
-		}
+	s := &Store{max: maxRecords, db: db}
+	if db != nil {
 		if err := s.load(); err != nil {
 			return nil, err
 		}
@@ -65,62 +80,93 @@ func New(path string, maxRecords int) (*Store, error) {
 	return s, nil
 }
 
+// load 从 SQLite 恢复最近 max 条到内存（按 seq 正序）。
 func (s *Store) load() error {
-	f, err := os.Open(s.path)
-	if os.IsNotExist(err) {
-		return nil
-	}
+	rows, err := s.db.Query(`SELECT id,time,device_id,session_id,speaker_id,user_text,keyword,
+		song,singer,platform,source_from,success,fail_reason,error,duration_ms,play_url,stream_id,seq
+		FROM music_calls ORDER BY seq ASC`, s.max)
 	if err != nil {
-		return fmt.Errorf("打开音乐调用日志: %w", err)
+		return fmt.Errorf("读取音乐调用日志: %w", err)
 	}
-	defer f.Close()
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 64*1024), 1024*1024)
-	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
-		if line == "" {
-			continue
-		}
+	defer rows.Close()
+	for rows.Next() {
 		var r Record
-		if err := json.Unmarshal([]byte(line), &r); err != nil {
-			continue
+		var timeStr sql.NullString
+		var cols [13]sql.NullString
+		var success sql.NullInt64
+		var duration sql.NullInt64
+		if err := rows.Scan(&r.ID, &timeStr, &cols[0], &cols[1], &cols[2], &cols[3], &cols[4],
+			&cols[5], &cols[6], &cols[7], &cols[8], &success, &cols[9], &cols[10], &duration,
+			&cols[11], &cols[12], &r.seq); err != nil {
+			return fmt.Errorf("扫描音乐调用日志: %w", err)
 		}
+		r.Time = parseTime(timeStr.String)
+		r.DeviceID, r.SessionID, r.SpeakerID = cols[0].String, cols[1].String, cols[2].String
+		r.UserText, r.Keyword, r.Song, r.Singer = cols[3].String, cols[4].String, cols[5].String, cols[6].String
+		r.Platform, r.SourceFrom = cols[7].String, cols[8].String
+		r.Success = success.Int64 == 1
+		r.FailReason, r.Error = cols[9].String, cols[10].String
+		r.DurationMS = duration.Int64
+		r.PlayURL, r.StreamID = cols[11].String, cols[12].String
 		s.records = append(s.records, r)
 	}
-	s.trim()
-	return nil
+	for _, r := range s.records {
+		if uint64(r.seq) > s.seq {
+			s.seq = uint64(r.seq)
+		}
+	}
+	return rows.Err()
 }
 
-// Append 追加一条调用记录。
+func parseTime(v string) time.Time {
+	if v == "" {
+		return time.Now()
+	}
+	for _, layout := range []string{time.RFC3339Nano, time.RFC3339, "2006-01-02 15:04:05.999999999 -0700 MST"} {
+		if t, err := time.Parse(layout, v); err == nil {
+			return t
+		}
+	}
+	return time.Now()
+}
+
+// Append 追加一条调用记录（同步落 SQLite，随后裁剪磁盘到 max 条）。
 func (s *Store) Append(r Record) error {
+	s.mu.Lock()
 	if r.ID == "" {
-		s.mu.Lock()
 		s.seq++
-		r.ID = fmt.Sprintf("mc-%d-%d", r.Time.UnixMilli(), s.seq)
-		s.mu.Unlock()
+		r.ID = fmt.Sprintf("mc-%d-%d", time.Now().UnixMilli(), s.seq)
 	}
 	if r.Time.IsZero() {
 		r.Time = time.Now()
 	}
-	line, err := json.Marshal(r)
-	if err != nil {
-		return fmt.Errorf("序列化调用记录: %w", err)
+	s.seq++
+	r.seq = int64(s.seq)
+	s.mu.Unlock()
+
+	success := 0
+	if r.Success {
+		success = 1
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.path != "" {
-		f, err := os.OpenFile(s.path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
+	if s.db != nil {
+		_, err := s.db.Exec(`INSERT OR REPLACE INTO music_calls
+			(id,time,device_id,session_id,speaker_id,user_text,keyword,song,singer,platform,source_from,
+			 success,fail_reason,error,duration_ms,play_url,stream_id,seq)
+			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			r.ID, r.Time.Format(time.RFC3339Nano), r.DeviceID, r.SessionID, r.SpeakerID,
+			r.UserText, r.Keyword, r.Song, r.Singer, r.Platform, r.SourceFrom, success,
+			r.FailReason, r.Error, r.DurationMS, r.PlayURL, r.StreamID, r.seq)
 		if err != nil {
-			return fmt.Errorf("打开音乐调用日志: %w", err)
-		}
-		if _, err := f.Write(append(line, '\n')); err != nil {
-			_ = f.Close()
 			return fmt.Errorf("写入音乐调用日志: %w", err)
 		}
-		_ = f.Close()
+		if _, err := s.db.Trim("music_calls", s.max); err != nil {
+			return fmt.Errorf("裁剪音乐调用日志: %w", err)
+		}
 	}
+	s.mu.Lock()
 	s.records = append(s.records, r)
 	s.trim()
+	s.mu.Unlock()
 	return nil
 }
 
@@ -279,16 +325,16 @@ func (s *Store) Devices() []string {
 	return out
 }
 
-// Clear 清空记录（同时截断磁盘文件）。
+// Clear 清空记录（同时清空 SQLite 表）。
 func (s *Store) Clear() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.records = nil
-	if s.path != "" {
-		if err := os.Truncate(s.path, 0); err != nil && !os.IsNotExist(err) {
+	if s.db != nil {
+		if err := s.db.Clear("music_calls"); err != nil {
 			return fmt.Errorf("清空音乐调用日志: %w", err)
 		}
 	}
+	s.records = nil
 	return nil
 }
 
@@ -298,3 +344,9 @@ func (s *Store) Count() int {
 	defer s.mu.RUnlock()
 	return len(s.records)
 }
+
+// DB 返回底层数据库，供装配层做一次性旧数据迁移。
+func (s *Store) DB() *store.DB { return s.db }
+
+// SetSeq 设置起始序号（迁移旧数据时用）。
+func (s *Store) SetSeq(n uint64) { s.seq = n }

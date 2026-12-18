@@ -54,7 +54,13 @@ session:
     memory_turns: 10
 audio:
     codec: noop
+# 统一 SQLite 持久化（M4）：对话记录、音乐调用日志、LLM 日志共用一个库文件
+database:
+    path: "data/xiaozhi.db"
+    max_llm_logs: 500
+    llm_log_buffer: 200
 history:
+    # 旧版 JSONL 路径：首次启动若 SQLite 表为空会自动迁移一次，之后不再使用
     file: "data/history.test.jsonl"
     max_records: 1000
 music:

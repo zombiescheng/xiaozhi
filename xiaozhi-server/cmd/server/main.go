@@ -19,11 +19,13 @@ import (
 	"github.com/local/xiaozhi-server/internal/capability"
 	"github.com/local/xiaozhi-server/internal/config"
 	"github.com/local/xiaozhi-server/internal/history"
+	"github.com/local/xiaozhi-server/internal/llmlog"
 	"github.com/local/xiaozhi-server/internal/music"
 	"github.com/local/xiaozhi-server/internal/musiccall"
 	"github.com/local/xiaozhi-server/internal/news"
 	"github.com/local/xiaozhi-server/internal/pipeline"
 	"github.com/local/xiaozhi-server/internal/protocol"
+	"github.com/local/xiaozhi-server/internal/store"
 	"github.com/local/xiaozhi-server/internal/tool"
 	"github.com/local/xiaozhi-server/internal/weather"
 	"github.com/local/xiaozhi-server/internal/web"
@@ -161,27 +163,36 @@ func main() {
 	}
 	log.Printf("音频编解码: %s", cfg.Audio.Codec)
 
-	// ---------- M3：对话记录存储 ----------
-	histPath := cfg.History.File
-	if histPath == "" {
-		histPath = "data/history.jsonl"
+	// ---------- M4：统一 SQLite 持久化 ----------
+	db, err := store.Open(cfg.Database.Path)
+	if err != nil {
+		log.Fatalf("数据库初始化失败: %v", err)
 	}
-	histStore, err := history.New(histPath, cfg.History.MaxRecords)
+	defer db.Close()
+	log.Printf("数据库: %s（WAL 模式）", db.Path())
+	// 一次性迁移旧 JSONL（仅当对应表为空）。cfg.History.File / cfg.Music.CallsFile 是旧路径。
+	db.MigrateLegacy(cfg.History.File, cfg.Music.CallsFile)
+
+	// ---------- 对话记录存储 ----------
+	histStore, err := history.NewWithDB(db, cfg.History.MaxRecords)
 	if err != nil {
 		log.Fatalf("对话记录存储初始化失败: %v", err)
 	}
-	log.Printf("对话记录: %s（当前 %d 条）", histPath, histStore.Count())
+	log.Printf("对话记录: SQLite history 表（当前 %d 条）", histStore.Count())
 
-	// ---------- 音乐调用结构化日志（独立于对话历史） ----------
-	callsPath := cfg.Music.CallsFile
-	if callsPath == "" {
-		callsPath = "data/music_calls.jsonl"
-	}
-	callStore, err := musiccall.New(callsPath, cfg.Music.MaxCallRecords)
+	// ---------- 音乐调用结构化日志（独立表） ----------
+	callStore, err := musiccall.NewWithDB(db, cfg.Music.MaxCallRecords)
 	if err != nil {
 		log.Fatalf("音乐调用日志存储初始化失败: %v", err)
 	}
-	log.Printf("音乐调用日志: %s（当前 %d 条）", callsPath, callStore.Count())
+	log.Printf("音乐调用日志: SQLite music_calls 表（当前 %d 条）", callStore.Count())
+
+	// LLM 调用日志：内存缓冲 + SQLite 落盘，重启后可恢复。
+	if err := llmlog.InitDB(db, cfg.Database.LLMLogBuffer, cfg.Database.MaxLLMLogs); err != nil {
+		log.Printf("[llmlog] 落盘未启用（不影响对话）: %v", err)
+	} else {
+		log.Printf("LLM 调用日志: 内存 %d + SQLite 保留 %d 条", cfg.Database.LLMLogBuffer, cfg.Database.MaxLLMLogs)
+	}
 
 	// ---------- 管线（先无 sender 构造，WS 层为每个连接注入） ----------
 	// VAD：auto 模式下设备端不判停，由 Python Silero VAD 服务端做端点检测。

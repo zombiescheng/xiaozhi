@@ -1,18 +1,18 @@
-// Package history 提供对话记录的持久化与查询（M3 新增）。
-// 设计原则：零依赖、追加写、并发安全、可配置路径。
-// 每条对话一轮写一行 JSONL，重启后从文件恢复到内存索引，供管理台查询。
+// Package history 提供对话记录的持久化与查询（M3 新增，M4 迁移到 SQLite）。
+// 每条对话一轮写入 SQLite，内存保留热索引供管理台查询与性能聚合。
+// 公开 API 保持不变，上层 pipeline/admin 无需改动。
 package history
 
 import (
-	"bufio"
+	"database/sql"
 	"encoding/json"
 	"fmt"
-	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/local/xiaozhi-server/internal/store"
 )
 
 // ToolCallRecord 一轮对话中的一次工具调用。
@@ -72,27 +72,43 @@ type Record struct {
 	LatencyMS     int64            `json:"latency_ms"` // 从收到语音到回复完成
 	Interrupted   bool             `json:"interrupted,omitempty"`
 	Timing        *Timing          `json:"timing,omitempty"` // 分段耗时（新记录才有）
+	seq           int64            // 内存排序用，不出现在 JSON
 }
 
 // Store 对话记录存储。
 type Store struct {
 	mu      sync.RWMutex
-	path    string
-	records []Record
-	max     int // 内存中最多保留多少条（磁盘文件仍完整保留）
+	db      *store.DB
+	records []Record // 按 seq 递增（时间正序），供 Performance 等顺序聚合
+	max     int      // 内存与磁盘都保留的最大条数
 	seq     uint64
 }
 
-// New 创建存储并从文件恢复。path 为空时禁用持久化（仅内存）。
+// New 创建存储并连接 SQLite。path 为 SQLite 库文件路径；空则退化为纯内存（仅测试用）。
+// 签名与旧版一致 (path, max)，上层与既有测试无需改动。
 func New(path string, maxRecords int) (*Store, error) {
+	if path == "" {
+		return NewWithDB(nil, maxRecords)
+	}
+	db, err := store.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	s, err := NewWithDB(db, maxRecords)
+	if err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	return s, nil
+}
+
+// NewWithDB 用共享的数据库连接创建存储（装配层使用，避免多连接池）。
+func NewWithDB(db *store.DB, maxRecords int) (*Store, error) {
 	if maxRecords <= 0 {
 		maxRecords = 1000
 	}
-	s := &Store{path: path, max: maxRecords}
-	if path != "" {
-		if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
-			return nil, fmt.Errorf("创建记录目录: %w", err)
-		}
+	s := &Store{max: maxRecords, db: db}
+	if db != nil {
 		if err := s.load(); err != nil {
 			return nil, err
 		}
@@ -100,62 +116,107 @@ func New(path string, maxRecords int) (*Store, error) {
 	return s, nil
 }
 
+// load 从 SQLite 恢复最近 max 条到内存索引。
 func (s *Store) load() error {
-	f, err := os.Open(s.path)
-	if os.IsNotExist(err) {
-		return nil
-	}
+	rows, err := s.db.Query(`SELECT id,time,device_id,session_id,speaker_id,user_text,assistant_text,
+		tool_calls,latency_ms,interrupted,timing,seq FROM history ORDER BY seq ASC`, s.max)
 	if err != nil {
-		return fmt.Errorf("打开记录文件: %w", err)
+		return fmt.Errorf("读取对话记录: %w", err)
 	}
-	defer f.Close()
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 64*1024), 1024*1024)
-	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
-		if line == "" {
-			continue
-		}
+	defer rows.Close()
+	for rows.Next() {
 		var r Record
-		if err := json.Unmarshal([]byte(line), &r); err != nil {
-			continue // 跳过损坏行，不影响其它记录
+		var timeStr, toolCalls, timing sql.NullString
+		var device, session, speaker, userText, assistant sql.NullString
+		var latency, interrupted sql.NullInt64
+		if err := rows.Scan(&r.ID, &timeStr, &device, &session, &speaker, &userText, &assistant,
+			&toolCalls, &latency, &interrupted, &timing, &r.seq); err != nil {
+			return fmt.Errorf("扫描对话记录: %w", err)
+		}
+		r.Time = parseTime(timeStr.String)
+		r.DeviceID, r.SessionID, r.SpeakerID = device.String, session.String, speaker.String
+		r.UserText, r.AssistantText = userText.String, assistant.String
+		r.LatencyMS, r.Interrupted = latency.Int64, interrupted.Int64 == 1
+		if toolCalls.String != "" {
+			_ = json.Unmarshal([]byte(toolCalls.String), &r.ToolCalls)
+		}
+		if timing.String != "" {
+			var t Timing
+			if json.Unmarshal([]byte(timing.String), &t) == nil {
+				r.Timing = &t
+			}
 		}
 		s.records = append(s.records, r)
 	}
-	s.trim()
-	return nil
+	if m := s.maxSeq(); m > s.seq {
+		s.seq = m
+	}
+	return rows.Err()
 }
 
-// Append 追加一条记录。
+func (s *Store) maxSeq() uint64 {
+	var m uint64
+	for _, r := range s.records {
+		if uint64(r.seq) > m {
+			m = uint64(r.seq)
+		}
+	}
+	return m
+}
+
+func parseTime(v string) time.Time {
+	if v == "" {
+		return time.Now()
+	}
+	for _, layout := range []string{time.RFC3339Nano, time.RFC3339, "2006-01-02 15:04:05.999999999 -0700 MST"} {
+		if t, err := time.Parse(layout, v); err == nil {
+			return t
+		}
+	}
+	return time.Now()
+}
+
+// Append 追加一条记录（同步落 SQLite，随后裁剪磁盘到 max 条）。
 func (s *Store) Append(r Record) error {
+	s.mu.Lock()
 	if r.ID == "" {
-		s.mu.Lock()
 		s.seq++
-		r.ID = fmt.Sprintf("%d-%d", r.Time.UnixMilli(), s.seq)
-		s.mu.Unlock()
+		r.ID = fmt.Sprintf("%d-%d", time.Now().UnixMilli(), s.seq)
 	}
 	if r.Time.IsZero() {
 		r.Time = time.Now()
 	}
-	line, err := json.Marshal(r)
-	if err != nil {
-		return fmt.Errorf("序列化记录: %w", err)
+	s.seq++
+	r.seq = int64(s.seq)
+	s.mu.Unlock()
+
+	toolCalls, _ := json.Marshal(r.ToolCalls)
+	var timing []byte
+	if r.Timing != nil {
+		timing, _ = json.Marshal(r.Timing)
+	}
+	interrupted := 0
+	if r.Interrupted {
+		interrupted = 1
+	}
+	if s.db != nil {
+		_, err := s.db.Exec(`INSERT OR REPLACE INTO history
+			(id,time,device_id,session_id,speaker_id,user_text,assistant_text,tool_calls,latency_ms,interrupted,timing,seq)
+			VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,
+			r.ID, r.Time.Format(time.RFC3339Nano), r.DeviceID, r.SessionID, r.SpeakerID,
+			r.UserText, r.AssistantText, string(toolCalls), r.LatencyMS, interrupted, string(timing), r.seq)
+		if err != nil {
+			return fmt.Errorf("写入对话记录: %w", err)
+		}
+		// 真正删除磁盘行，只保留最新 max 条（修复旧版磁盘无限增长）。
+		if _, err := s.db.Trim("history", s.max); err != nil {
+			return fmt.Errorf("裁剪对话记录: %w", err)
+		}
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.path != "" {
-		f, err := os.OpenFile(s.path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
-		if err != nil {
-			return fmt.Errorf("打开记录文件: %w", err)
-		}
-		if _, err := f.Write(append(line, '\n')); err != nil {
-			_ = f.Close()
-			return fmt.Errorf("写入记录: %w", err)
-		}
-		_ = f.Close()
-	}
 	s.records = append(s.records, r)
 	s.trim()
+	s.mu.Unlock()
 	return nil
 }
 
@@ -181,7 +242,7 @@ type ListResult struct {
 	Offset  int      `json:"offset"`
 }
 
-// List 按时间倒序返回记录。
+// List 按时间倒序返回记录（走内存热索引）。
 func (s *Store) List(q Query) ListResult {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -197,7 +258,7 @@ func (s *Store) List(q Query) ListResult {
 		}
 		matched = append(matched, r)
 	}
-	sort.Slice(matched, func(i, j int) bool { return matched[i].Time.After(matched[j].Time) })
+	sort.SliceStable(matched, func(i, j int) bool { return matched[i].seq > matched[j].seq })
 	total := len(matched)
 	if q.Limit <= 0 {
 		q.Limit = 50
@@ -273,16 +334,16 @@ func (s *Store) Devices() []string {
 	return out
 }
 
-// Clear 清空记录（同时截断磁盘文件）。
+// Clear 清空记录（同时清空 SQLite 表）。
 func (s *Store) Clear() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.records = nil
-	if s.path != "" {
-		if err := os.Truncate(s.path, 0); err != nil && !os.IsNotExist(err) {
-			return fmt.Errorf("清空记录文件: %w", err)
+	if s.db != nil {
+		if err := s.db.Clear("history"); err != nil {
+			return fmt.Errorf("清空对话记录: %w", err)
 		}
 	}
+	s.records = nil
 	return nil
 }
 
@@ -292,3 +353,17 @@ func (s *Store) Count() int {
 	defer s.mu.RUnlock()
 	return len(s.records)
 }
+
+// DB 返回底层数据库，供装配层做一次性旧数据迁移。
+func (s *Store) DB() *store.DB { return s.db }
+
+// Close 关闭自身持有的数据库连接（仅 New(path) 模式需要；NewWithDB 由装配层统一关闭）。
+func (s *Store) Close() error {
+	if s.db != nil {
+		return s.db.Close()
+	}
+	return nil
+}
+
+// SetSeq 设置起始序号（迁移旧数据时用）。
+func (s *Store) SetSeq(n uint64) { s.seq = n }

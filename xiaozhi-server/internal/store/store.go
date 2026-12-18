@@ -1,0 +1,245 @@
+// Package store 提供统一的 SQLite 持久化底座。
+//
+// 设计目标：
+//   - 纯 Go 实现（modernc.org/sqlite），守住 CGO_ENABLED=0 与单二进制部署；
+//   - 单一数据库文件、WAL 模式，读写并发安全；
+//   - 承载三类数据：对话记录(history)、音乐调用日志(music_calls)、LLM 调用日志(llm_logs)；
+//   - 提供容量裁剪，真正删除磁盘行（修复旧 JSONL 只裁内存、磁盘无限增长的问题）；
+//   - 首次启动从旧 JSONL 文件一次性迁移历史数据，做到平滑升级。
+package store
+
+import (
+	"bufio"
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	_ "modernc.org/sqlite"
+)
+
+// DB 是对底层 *sql.DB 的薄封装，供各 Store 共享同一个连接与配置。
+type DB struct {
+	*sql.DB
+	path string
+}
+
+// Open 打开（或创建）SQLite 数据库并完成初始化。
+// path 为空时返回错误——持久化库必须有明确路径。
+func Open(path string) (*DB, error) {
+	if strings.TrimSpace(path) == "" {
+		return nil, fmt.Errorf("数据库路径不能为空")
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		return nil, fmt.Errorf("创建数据库目录: %w", err)
+	}
+	raw, err := sql.Open("sqlite", path)
+	if err != nil {
+		return nil, fmt.Errorf("打开数据库: %w", err)
+	}
+	// 单写者模型：限制 1 个连接，规避 "database is locked"；SQLite 读也走同一连接，
+	// 数据表体量小（万级），串行读写完全够用，换来的是零锁竞争。
+	raw.SetMaxOpenConns(1)
+	raw.SetConnMaxLifetime(0)
+	d := &DB{DB: raw, path: path}
+	if err := d.init(); err != nil {
+		raw.Close()
+		return nil, err
+	}
+	return d, nil
+}
+
+func (d *DB) init() error {
+	pragmas := []string{
+		"PRAGMA journal_mode=WAL",
+		"PRAGMA busy_timeout=5000",
+		"PRAGMA synchronous=NORMAL",
+		"PRAGMA foreign_keys=ON",
+	}
+	for _, p := range pragmas {
+		if _, err := d.Exec(p); err != nil {
+			return fmt.Errorf("设置 %s: %w", p, err)
+		}
+	}
+	for _, ddl := range []string{
+		`CREATE TABLE IF NOT EXISTS history (
+			id TEXT PRIMARY KEY,
+			time TEXT NOT NULL,
+			device_id TEXT,
+			session_id TEXT,
+			speaker_id TEXT,
+			user_text TEXT,
+			assistant_text TEXT,
+			tool_calls TEXT,
+			latency_ms INTEGER,
+			interrupted INTEGER,
+			timing TEXT,
+			seq INTEGER
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_history_time ON history(time DESC)`,
+		`CREATE INDEX IF NOT EXISTS idx_history_device ON history(device_id)`,
+		`CREATE TABLE IF NOT EXISTS music_calls (
+			id TEXT PRIMARY KEY,
+			time TEXT NOT NULL,
+			device_id TEXT,
+			session_id TEXT,
+			speaker_id TEXT,
+			user_text TEXT,
+			keyword TEXT,
+			song TEXT,
+			singer TEXT,
+			platform TEXT,
+			source_from TEXT,
+			success INTEGER,
+			fail_reason TEXT,
+			error TEXT,
+			duration_ms INTEGER,
+			play_url TEXT,
+			stream_id TEXT,
+			seq INTEGER
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_calls_time ON music_calls(time DESC)`,
+		`CREATE INDEX IF NOT EXISTS idx_calls_device ON music_calls(device_id)`,
+		`CREATE TABLE IF NOT EXISTS llm_logs (
+			id TEXT PRIMARY KEY,
+			started_at TEXT NOT NULL,
+			source TEXT,
+			session_id TEXT,
+			round INTEGER,
+			attempt INTEGER,
+			model TEXT,
+			base_url TEXT,
+			channel TEXT,
+			role TEXT,
+			status TEXT,
+			error TEXT,
+			request TEXT,
+			response TEXT,
+			tool_calls TEXT,
+			headers_ms INTEGER,
+			first_chunk_ms INTEGER,
+			total_ms INTEGER,
+			events INTEGER,
+			bytes INTEGER,
+			finish_reason TEXT,
+			seq INTEGER
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_llm_time ON llm_logs(started_at DESC)`,
+	} {
+		if _, err := d.Exec(ddl); err != nil {
+			return fmt.Errorf("建表失败: %w", err)
+		}
+	}
+	return nil
+}
+
+// Path 返回数据库文件路径。
+func (d *DB) Path() string { return d.path }
+
+// Count 返回指定表的行数。
+func (d *DB) Count(table string) (int, error) {
+	var n int
+	err := d.QueryRow("SELECT COUNT(*) FROM " + quoteTable(table)).Scan(&n)
+	return n, err
+}
+
+// Trim 裁剪指定表，只保留最新 max 行（按 seq 倒序），真正删除磁盘数据。
+// 返回删除的行数。
+func (d *DB) Trim(table string, max int) (int64, error) {
+	if max <= 0 {
+		max = 1000
+	}
+	t := quoteTable(table)
+	res, err := d.Exec(
+		"DELETE FROM "+t+" WHERE seq NOT IN (SELECT seq FROM "+t+" ORDER BY seq DESC LIMIT ?)",
+		max,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
+// Clear 清空指定表。
+func (d *DB) Clear(table string) error {
+	_, err := d.Exec("DELETE FROM " + quoteTable(table))
+	return err
+}
+
+// quoteTable 仅允许白名单表名，避免拼接注入。
+func quoteTable(name string) string {
+	switch name {
+	case "history", "music_calls", "llm_logs":
+		return name
+	default:
+		return "''"
+	}
+}
+
+// readJSONLLines 逐行读取旧 JSONL 文件，跳过损坏行。供各 Store 迁移使用。
+func ReadJSONLLines(path string) ([]json.RawMessage, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	var out []json.RawMessage
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		if line == "" {
+			continue
+		}
+		var raw json.RawMessage
+		if err := json.Unmarshal([]byte(line), &raw); err != nil {
+			continue
+		}
+		out = append(out, raw)
+	}
+	return out, sc.Err()
+}
+
+// MigrateJSONL 在目标表为空、且旧 JSONL 文件存在时，把历史数据导入 SQLite。
+// transform 把一行原始 JSON 转成目标表的一次写入参数；返回 (SQL, args)。
+// 迁移成功后把旧文件重命名为 .migrated（不删除，便于回退）。
+func (d *DB) MigrateJSONL(table, legacyPath string, transform func(json.RawMessage, int64) (string, []any, error)) (int, error) {
+	n, err := d.Count(table)
+	if err != nil || n > 0 {
+		return 0, err // 表已有数据，不迁移
+	}
+	lines, err := ReadJSONLLines(legacyPath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return 0, nil
+		}
+		return 0, err
+	}
+	if len(lines) == 0 {
+		return 0, nil
+	}
+	tx, err := d.Begin()
+	if err != nil {
+		return 0, err
+	}
+	ok := 0
+	for i, line := range lines {
+		query, args, e := transform(line, int64(i+1))
+		if e != nil {
+			continue
+		}
+		if _, e = tx.Exec(query, args...); e != nil {
+			continue
+		}
+		ok++
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	// 重命名旧文件，避免下次启动重复导入；失败不影响迁移结果。
+	_ = os.Rename(legacyPath, legacyPath+".migrated-"+time.Now().Format("20060102"))
+	return ok, nil
+}

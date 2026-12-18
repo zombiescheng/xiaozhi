@@ -54,8 +54,14 @@ audio:
   codec: noop
   codec_url: "http://127.0.0.1:8003"
 
+# 统一 SQLite 持久化（M4）：对话记录、音乐调用日志、LLM 日志共用一个库文件
+database:
+  path: "data/xiaozhi.db"
+  max_llm_logs: 500       # LLM 调用日志保留条数
+  llm_log_buffer: 200     # LLM 日志内存缓冲容量
+
 history:
-  # 对话记录（JSONL 追加写）；管理和查询见后台"对话记录"页
+  # file 为旧版 JSONL 路径：首次启动若 SQLite 表为空会自动迁移一次，之后不再使用
   file: "data/history.jsonl"
   max_records: 1000
 

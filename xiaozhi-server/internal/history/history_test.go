@@ -12,6 +12,7 @@ func TestStoreAppendListStats(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer s.Close()
 	now := time.Now()
 	records := []Record{
 		{Time: now.Add(-3 * time.Minute), DeviceID: "dev-a", UserText: "播放稻香", AssistantText: "好的", ToolCalls: []ToolCallRecord{{Name: "music_play"}}, LatencyMS: 800},
@@ -74,11 +75,13 @@ func TestStorePersistReload(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "history.jsonl")
 	s, _ := New(path, 100)
 	_ = s.Append(Record{Time: time.Now(), DeviceID: "dev-x", UserText: "你好", AssistantText: "嗨"})
+	_ = s.Close()
 
 	s2, err := New(path, 100)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer s2.Close()
 	if s2.Count() != 1 || s2.List(Query{Limit: 10}).Records[0].UserText != "你好" {
 		t.Fatalf("reload failed: count=%d", s2.Count())
 	}
@@ -94,7 +97,9 @@ func TestStoreClear(t *testing.T) {
 	if s.Count() != 0 {
 		t.Fatalf("clear failed: count=%d", s.Count())
 	}
+	_ = s.Close()
 	s2, _ := New(path, 100)
+	defer s2.Close()
 	if s2.Count() != 0 {
 		t.Fatalf("clear not persisted: count=%d", s2.Count())
 	}

@@ -68,10 +68,18 @@ type Config struct {
 	Tools        ToolsConfig      `yaml:"tools"`
 	Session      SessionConfig    `yaml:"session"`
 	Audio        AudioConfig      `yaml:"audio"`
+	Database     DatabaseConfig   `yaml:"database"`
 	History      HistoryConfig    `yaml:"history"`
 	Music        MusicConfig      `yaml:"music"`
 	Weather      WeatherConfig    `yaml:"weather"`
 	News         NewsConfig       `yaml:"news"`
+}
+
+// DatabaseConfig SQLite 持久化配置（M4）。
+type DatabaseConfig struct {
+	Path         string `yaml:"path"`           // 数据库文件路径，空则默认 data/xiaozhi.db
+	MaxLLMLogs   int    `yaml:"max_llm_logs"`   // LLM 调用日志保留条数，默认 500
+	LLMLogBuffer int    `yaml:"llm_log_buffer"` // LLM 日志内存缓冲容量，默认 200
 }
 
 // NewsConfig 新闻数据源配置。当前实现 chinanews（RSS，无需密钥）；
@@ -477,6 +485,16 @@ func (c *Config) defaults() {
 	c.Capabilities.LLM.normalize()
 	if c.Audio.Codec == "" {
 		c.Audio.Codec = "noop"
+	}
+	// SQLite 持久化缺省值。
+	if strings.TrimSpace(c.Database.Path) == "" {
+		c.Database.Path = "data/xiaozhi.db"
+	}
+	if c.Database.MaxLLMLogs <= 0 {
+		c.Database.MaxLLMLogs = 500
+	}
+	if c.Database.LLMLogBuffer <= 0 {
+		c.Database.LLMLogBuffer = 200
 	}
 	// play_base_url 决定设备拿到的拉流地址：必须是设备能访问的局域网 IP。
 	// 留空、或填了 127.0.0.1 / localhost，等于让 ESP32 连它自己，一律改写为自动探测。
