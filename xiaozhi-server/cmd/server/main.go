@@ -14,6 +14,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/local/xiaozhi-server/internal/activation"
 	"github.com/local/xiaozhi-server/internal/admin"
 	"github.com/local/xiaozhi-server/internal/audio"
 	"github.com/local/xiaozhi-server/internal/capability"
@@ -203,9 +204,18 @@ func main() {
 	pipe := pipeline.New(caps, tools, codec, nil, cfg.Session.MemoryTurns).
 		SetHistory(histStore).SetVAD(vadClient).SetMusicAudio(musicAudio).SetMusicCalls(callStore)
 
+	// ---------- 设备自报验证码绑定（默认关闭，可管理台热切换） ----------
+	activationMgr := activation.New(db, cfg.Activation.Enabled, cfg.Activation.Message)
+	activationWord := "关闭"
+	if cfg.Activation.Enabled {
+		activationWord = "开启"
+	}
+	log.Printf("设备自报验证码绑定: %s（提示: %s）", activationWord, cfg.Activation.Message)
+
 	// ---------- HTTP 路由：OTA + WS ----------
 	mux := http.NewServeMux()
 	ota := protocol.NewOTAHandler(cfg.Server.WebSocketURL, cfg.Protocol.OTAPath, cfg.Protocol.WSPath, cfg.Server.AutoAddressEnabled())
+	ota.SetActivation(activationMgr, cfg.Activation.TimeoutMS)
 	ota.Register(mux)
 	devices := protocol.NewDeviceRegistry()
 	ws := protocol.NewWSServer(cfg.Protocol.WSPath, pipe, cfg.Capabilities.ASR.SampleRate, devices, cfg.Server.AutoAddressEnabled())
@@ -218,7 +228,8 @@ func main() {
 	adminAPI := admin.New(caps, tools, devices, cfg, settingsPath, "M1/M2").
 		SetHistory(histStore).SetMusic(musicClient, musicStore).SetMusicCalls(callStore).SetLogBuffer(logBuf).
 		SetWeather(weatherHolder, ipLocator, wcfg).
-		SetNews(newsHolder, cfg.News)
+		SetNews(newsHolder, cfg.News).
+		SetActivation(activationMgr)
 	management := http.NewServeMux()
 	adminAPI.Register(management)
 

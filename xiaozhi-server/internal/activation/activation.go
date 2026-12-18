@@ -1,0 +1,310 @@
+// Package activation 实现「设备自报验证码绑定」的状态机与持久化。
+//
+// 对齐官方 xiaozhi-esp32 的 OTA 激活流程（v1，无 HMAC）：
+//  1. 设备开机 POST /xiaozhi/ota/ 报到（Device-Id=MAC, Client-Id=UUID）；
+//  2. 未绑定 → 服务端下发 activation{code(6位), message, challenge, timeout_ms}，
+//     设备屏幕显示 + 语音逐位播报验证码；
+//  3. 用户在管理台输入验证码完成绑定；
+//  4. 设备轮询 POST /xiaozhi/ota/activate：202 待绑定 / 200 已绑定；
+//  5. 绑定后 OTA 不再返回 activation，设备进入正常对话。
+//
+// 绑定归属：单管理员模式——验证码即接入授权，所有设备归属这个自建后台，
+// 不引入 user 概念。数据落在统一 SQLite 库 device_bindings 表。
+package activation
+
+import (
+	"crypto/rand"
+	"database/sql"
+	"errors"
+	"fmt"
+	"math/big"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/local/xiaozhi-server/internal/store"
+)
+
+// 验证码有效期：超时后设备再报到会换一个新码（对齐官方「以屏幕最新验证码为准」）。
+const codeTTL = 10 * time.Minute
+
+// 状态常量。
+const (
+	StatusPending = "pending" // 待绑定（已下发验证码）
+	StatusBound   = "bound"   // 已绑定
+)
+
+// Device 管理台展示的设备绑定记录。
+type Device struct {
+	DeviceID    string `json:"device_id"`
+	ClientID    string `json:"client_id"`
+	Code        string `json:"code,omitempty"`
+	Challenge   string `json:"challenge,omitempty"`
+	Status      string `json:"status"`
+	CreatedAt   string `json:"created_at"`
+	BoundAt     string `json:"bound_at,omitempty"`
+	LastSeen    string `json:"last_seen"`
+	UA          string `json:"ua,omitempty"`
+	Board       string `json:"board,omitempty"`
+	AppVersion  string `json:"app_version,omitempty"`
+	CodeExpired bool   `json:"code_expired"`
+}
+
+// Report 设备报到上报的信息。
+type Report struct {
+	DeviceID   string
+	ClientID   string
+	UA         string
+	Board      string
+	AppVersion string
+}
+
+// Manager 绑定状态机，共享统一 SQLite 连接。
+type Manager struct {
+	db      *store.DB
+	mu      sync.Mutex
+	enabled bool // 是否要求绑定（配置开关，运行时可热切换）
+	message string
+}
+
+// New 创建 Manager。enabled 来自配置开关；message 为下发给设备的提示文字。
+func New(db *store.DB, enabled bool, message string) *Manager {
+	if strings.TrimSpace(message) == "" {
+		message = "请在管理台输入设备播报的验证码完成绑定"
+	}
+	return &Manager{db: db, enabled: enabled, message: message}
+}
+
+// Enabled 返回当前是否要求设备绑定。
+func (m *Manager) Enabled() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.enabled
+}
+
+// SetEnabled 运行时热切换激活开关（内存态，重启后恢复配置文件值）。
+func (m *Manager) SetEnabled(v bool) {
+	m.mu.Lock()
+	m.enabled = v
+	m.mu.Unlock()
+}
+
+// Message 返回下发给设备的提示文字。
+func (m *Manager) Message() string { return m.message }
+
+// IsBound 判断设备是否已绑定。开关关闭时一律视为已绑定（向后兼容）。
+func (m *Manager) IsBound(deviceID string) bool {
+	if !m.Enabled() || deviceID == "" {
+		return true
+	}
+	var status string
+	err := m.db.QueryRow("SELECT status FROM device_bindings WHERE device_id=?", deviceID).Scan(&status)
+	if err != nil {
+		return false // 未报到过的设备 = 未绑定
+	}
+	return status == StatusBound
+}
+
+// EnsurePending 设备报到时登记设备并确保有一个有效验证码。
+// 返回 (code, challenge, err)。已绑定设备返回空 code/challenge，表示无需激活。
+// 未绑定设备：若已有未过期验证码则复用（设备重启/重报到拿到同一个码），
+// 否则轮换新验证码与挑战串。
+func (m *Manager) EnsurePending(rep Report) (code, challenge string, err error) {
+	if !m.Enabled() {
+		return "", "", nil
+	}
+	rep.DeviceID = strings.TrimSpace(rep.DeviceID)
+	if rep.DeviceID == "" {
+		// 无 Device-Id 的设备无法稳定归属，按官方约定跳过激活。
+		return "", "", nil
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	now := time.Now()
+	nowStr := now.Format(time.RFC3339)
+	var status, oldCode, oldChallenge, updatedAt string
+	err = m.db.QueryRow(
+		"SELECT status, COALESCE(code,''), COALESCE(challenge,''), COALESCE(updated_at,'') FROM device_bindings WHERE device_id=?",
+		rep.DeviceID,
+	).Scan(&status, &oldCode, &oldChallenge, &updatedAt)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return "", "", fmt.Errorf("查询设备绑定状态: %w", err)
+	}
+	if err == nil && status == StatusBound {
+		// 已绑定：更新 last_seen 即可，不下发验证码。
+		_, _ = m.db.Exec("UPDATE device_bindings SET last_seen=?, client_id=?, ua=?, board=?, app_version=? WHERE device_id=?",
+			nowStr, rep.ClientID, rep.UA, rep.Board, rep.AppVersion, rep.DeviceID)
+		return "", "", nil
+	}
+
+	// 未绑定：复用未过期验证码，否则轮换。
+	reuse := err == nil && oldCode != "" && oldChallenge != ""
+	if reuse {
+		if t, e := time.Parse(time.RFC3339, updatedAt); e == nil && now.Sub(t) > codeTTL {
+			reuse = false
+		}
+	}
+	if reuse {
+		code, challenge = oldCode, oldChallenge
+		_, e := m.db.Exec("UPDATE device_bindings SET last_seen=?, client_id=?, ua=?, board=?, app_version=? WHERE device_id=?",
+			nowStr, rep.ClientID, rep.UA, rep.Board, rep.AppVersion, rep.DeviceID)
+		if e != nil {
+			return "", "", fmt.Errorf("更新设备报到信息: %w", e)
+		}
+		return code, challenge, nil
+	}
+
+	code, err = genCode()
+	if err != nil {
+		return "", "", err
+	}
+	challenge, err = genChallenge()
+	if err != nil {
+		return "", "", err
+	}
+	_, err = m.db.Exec(`INSERT INTO device_bindings
+		(device_id, client_id, code, challenge, status, created_at, updated_at, last_seen, ua, board, app_version)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?)
+		ON CONFLICT(device_id) DO UPDATE SET
+			client_id=excluded.client_id, code=excluded.code, challenge=excluded.challenge,
+			status=excluded.status, updated_at=excluded.updated_at, last_seen=excluded.last_seen,
+			ua=excluded.ua, board=excluded.board, app_version=excluded.app_version, bound_at=NULL`,
+		rep.DeviceID, rep.ClientID, code, challenge, StatusPending, nowStr, nowStr, nowStr, rep.UA, rep.Board, rep.AppVersion)
+	if err != nil {
+		return "", "", fmt.Errorf("登记待绑定设备: %w", err)
+	}
+	return code, challenge, nil
+}
+
+// BindByCode 用 6 位验证码绑定设备。返回被绑定的 device_id。
+func (m *Manager) BindByCode(code string) (string, error) {
+	code = strings.TrimSpace(code)
+	if len(code) != 6 {
+		return "", errors.New("验证码必须是 6 位数字")
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	var deviceID, status, updatedAt string
+	err := m.db.QueryRow(
+		"SELECT device_id, status, COALESCE(updated_at,'') FROM device_bindings WHERE code=? AND status=?",
+		code, StatusPending,
+	).Scan(&deviceID, &status, &updatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", errors.New("验证码无效或已被使用")
+	}
+	if err != nil {
+		return "", fmt.Errorf("查询验证码: %w", err)
+	}
+	if t, e := time.Parse(time.RFC3339, updatedAt); e == nil && time.Since(t) > codeTTL {
+		return "", errors.New("验证码已过期，请重启设备获取新验证码")
+	}
+	now := time.Now().Format(time.RFC3339)
+	if _, err := m.db.Exec("UPDATE device_bindings SET status=?, bound_at=?, updated_at=? WHERE device_id=?",
+		StatusBound, now, now, deviceID); err != nil {
+		return "", fmt.Errorf("绑定设备: %w", err)
+	}
+	return deviceID, nil
+}
+
+// Unbind 解绑设备（重新进入待激活状态，会轮换新验证码）。
+func (m *Manager) Unbind(deviceID string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	code, err := genCode()
+	if err != nil {
+		return err
+	}
+	challenge, err := genChallenge()
+	if err != nil {
+		return err
+	}
+	now := time.Now().Format(time.RFC3339)
+	res, err := m.db.Exec(`UPDATE device_bindings SET status=?, code=?, challenge=?, bound_at=NULL, updated_at=? WHERE device_id=?`,
+		StatusPending, code, challenge, now, deviceID)
+	if err != nil {
+		return fmt.Errorf("解绑设备: %w", err)
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return errors.New("设备不存在")
+	}
+	return nil
+}
+
+// RegenerateCode 强制重新生成验证码与挑战串（设备丢失验证码/过期时使用）。
+func (m *Manager) RegenerateCode(deviceID string) (string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	code, err := genCode()
+	if err != nil {
+		return "", err
+	}
+	challenge, err := genChallenge()
+	if err != nil {
+		return "", err
+	}
+	now := time.Now().Format(time.RFC3339)
+	res, err := m.db.Exec(`UPDATE device_bindings SET code=?, challenge=?, status=?, bound_at=NULL, updated_at=? WHERE device_id=?`,
+		code, challenge, StatusPending, now, deviceID)
+	if err != nil {
+		return "", fmt.Errorf("重新生成验证码: %w", err)
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return "", errors.New("设备不存在")
+	}
+	return code, nil
+}
+
+// List 返回全部设备绑定记录（待绑定在前，按最近上报时间倒序）。
+func (m *Manager) List() ([]Device, error) {
+	rows, err := m.db.Query(`SELECT device_id, COALESCE(client_id,''), COALESCE(code,''), COALESCE(challenge,''),
+		status, COALESCE(created_at,''), COALESCE(bound_at,''), COALESCE(last_seen,''),
+		COALESCE(ua,''), COALESCE(board,''), COALESCE(app_version,''), COALESCE(updated_at,'')
+		FROM device_bindings ORDER BY (status='pending') DESC, last_seen DESC`)
+	if err != nil {
+		return nil, fmt.Errorf("查询设备列表: %w", err)
+	}
+	defer rows.Close()
+	out := make([]Device, 0)
+	now := time.Now()
+	for rows.Next() {
+		var d Device
+		var updatedAt string
+		if err := rows.Scan(&d.DeviceID, &d.ClientID, &d.Code, &d.Challenge, &d.Status,
+			&d.CreatedAt, &d.BoundAt, &d.LastSeen, &d.UA, &d.Board, &d.AppVersion, &updatedAt); err != nil {
+			return nil, fmt.Errorf("扫描设备记录: %w", err)
+		}
+		if d.Status == StatusPending {
+			if t, e := time.Parse(time.RFC3339, updatedAt); e == nil {
+				d.CodeExpired = now.Sub(t) > codeTTL
+			}
+		} else {
+			d.Code = "" // 已绑定不暴露验证码
+		}
+		out = append(out, d)
+	}
+	return out, rows.Err()
+}
+
+// genCode 生成 6 位数字验证码（crypto/rand，避免可预测）。
+func genCode() (string, error) {
+	n, err := rand.Int(rand.Reader, big.NewInt(1000000))
+	if err != nil {
+		return "", fmt.Errorf("生成验证码: %w", err)
+	}
+	return fmt.Sprintf("%06d", n.Int64()), nil
+}
+
+// genChallenge 生成 challenge 挑战串（UUID v4 形式，供 v2 HMAC 设备使用）。
+func genChallenge() (string, error) {
+	b := make([]byte, 16)
+	if _, err := rand.Read(b); err != nil {
+		return "", fmt.Errorf("生成 challenge: %w", err)
+	}
+	b[6] = (b[6] & 0x0f) | 0x40
+	b[8] = (b[8] & 0x3f) | 0x80
+	return fmt.Sprintf("%x-%x-%x-%x-%x", b[:4], b[4:6], b[6:8], b[8:10], b[10:]), nil
+}

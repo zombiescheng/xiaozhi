@@ -128,6 +128,21 @@ func (d *DB) init() error {
 			seq INTEGER
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_llm_time ON llm_logs(started_at DESC)`,
+		`CREATE TABLE IF NOT EXISTS device_bindings (
+			device_id TEXT PRIMARY KEY,
+			client_id TEXT,
+			code TEXT,
+			challenge TEXT,
+			status TEXT NOT NULL DEFAULT 'pending',
+			created_at TEXT,
+			updated_at TEXT,
+			bound_at TEXT,
+			last_seen TEXT,
+			ua TEXT,
+			board TEXT,
+			app_version TEXT
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_devices_status ON device_bindings(status)`,
 	} {
 		if _, err := d.Exec(ddl); err != nil {
 			return fmt.Errorf("建表失败: %w", err)
@@ -172,7 +187,7 @@ func (d *DB) Clear(table string) error {
 // quoteTable 仅允许白名单表名，避免拼接注入。
 func quoteTable(name string) string {
 	switch name {
-	case "history", "music_calls", "llm_logs":
+	case "history", "music_calls", "llm_logs", "device_bindings":
 		return name
 	default:
 		return "''"

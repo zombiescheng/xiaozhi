@@ -79,6 +79,12 @@ export const api = {
   musicSourceCode: (id) => get('/api/admin/music/sources/code?id=' + encodeURIComponent(id)),
   musicSourceUpdate: (data) => post('/api/admin/music/sources/update', data),
   musicSourceDelete: (data) => post('/api/admin/music/sources/delete', data),
+  // 设备自报验证码绑定
+  activation: () => get('/api/admin/activation'),
+  activationBind: (code) => post('/api/admin/activation/bind', { code }),
+  activationUnbind: (deviceId) => post('/api/admin/activation/unbind', { device_id: deviceId }),
+  activationRegenerate: (deviceId) => post('/api/admin/activation/regenerate', { device_id: deviceId }),
+  activationSetEnabled: (enabled) => post('/api/admin/activation/enabled', { enabled }),
   logs: (limit) => get('/api/admin/logs?limit=' + (limit || 200)),
   logsClear: () => post('/api/admin/logs/clear', {}),
 }

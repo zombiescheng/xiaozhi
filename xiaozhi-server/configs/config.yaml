@@ -60,6 +60,15 @@ database:
   max_llm_logs: 500       # LLM 调用日志保留条数
   llm_log_buffer: 200     # LLM 日志内存缓冲容量
 
+# 设备自报验证码绑定（对齐官方 OTA 激活流程）
+# enabled=false：设备免绑定直连（默认，不影响现有设备）；
+# enabled=true：未绑定设备开机播报 6 位验证码，需在管理台「设备」页输入完成绑定。
+# 运行时可在管理台热切换，重启后回到此配置值。
+activation:
+  enabled: false
+  message: "请在管理台输入设备播报的验证码完成绑定"
+  timeout_ms: 3000
+
 history:
   # file 为旧版 JSONL 路径：首次启动若 SQLite 表为空会自动迁移一次，之后不再使用
   file: "data/history.jsonl"

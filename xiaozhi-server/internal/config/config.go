@@ -69,6 +69,7 @@ type Config struct {
 	Session      SessionConfig    `yaml:"session"`
 	Audio        AudioConfig      `yaml:"audio"`
 	Database     DatabaseConfig   `yaml:"database"`
+	Activation   ActivationConfig `yaml:"activation"`
 	History      HistoryConfig    `yaml:"history"`
 	Music        MusicConfig      `yaml:"music"`
 	Weather      WeatherConfig    `yaml:"weather"`
@@ -80,6 +81,15 @@ type DatabaseConfig struct {
 	Path         string `yaml:"path"`           // 数据库文件路径，空则默认 data/xiaozhi.db
 	MaxLLMLogs   int    `yaml:"max_llm_logs"`   // LLM 调用日志保留条数，默认 500
 	LLMLogBuffer int    `yaml:"llm_log_buffer"` // LLM 日志内存缓冲容量，默认 200
+}
+
+// ActivationConfig 设备自报验证码绑定配置。
+// Enabled 默认 false：保持现有设备免绑定直连；开启后未绑定设备需播报验证码、
+// 用户在管理台完成绑定后才能进入对话。运行时可在管理台热切换（不写回文件）。
+type ActivationConfig struct {
+	Enabled   bool   `yaml:"enabled"`    // 是否要求设备绑定，默认 false
+	Message   string `yaml:"message"`    // 下发给设备显示的提示文字
+	TimeoutMS int    `yaml:"timeout_ms"` // 激活下发超时，默认 3000
 }
 
 // NewsConfig 新闻数据源配置。当前实现 chinanews（RSS，无需密钥）；
@@ -495,6 +505,13 @@ func (c *Config) defaults() {
 	}
 	if c.Database.LLMLogBuffer <= 0 {
 		c.Database.LLMLogBuffer = 200
+	}
+	// 设备绑定：默认关闭（向后兼容），提示文字与超时有缺省值。
+	if strings.TrimSpace(c.Activation.Message) == "" {
+		c.Activation.Message = "请在管理台输入设备播报的验证码完成绑定"
+	}
+	if c.Activation.TimeoutMS <= 0 {
+		c.Activation.TimeoutMS = 3000
 	}
 	// play_base_url 决定设备拿到的拉流地址：必须是设备能访问的局域网 IP。
 	// 留空、或填了 127.0.0.1 / localhost，等于让 ESP32 连它自己，一律改写为自动探测。
