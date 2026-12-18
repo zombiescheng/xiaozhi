@@ -204,13 +204,9 @@ func main() {
 	pipe := pipeline.New(caps, tools, codec, nil, cfg.Session.MemoryTurns).
 		SetHistory(histStore).SetVAD(vadClient).SetMusicAudio(musicAudio).SetMusicCalls(callStore)
 
-	// ---------- 设备自报验证码绑定（默认关闭，可管理台热切换） ----------
-	activationMgr := activation.New(db, cfg.Activation.Enabled, cfg.Activation.Message)
-	activationWord := "关闭"
-	if cfg.Activation.Enabled {
-		activationWord = "开启"
-	}
-	log.Printf("设备自报验证码绑定: %s（提示: %s）", activationWord, cfg.Activation.Message)
+	// ---------- 设备自报验证码绑定（强制开启，所有设备必须先绑定） ----------
+	activationMgr := activation.New(db, cfg.Activation.Message)
+	log.Printf("设备自报验证码绑定: 强制开启（提示: %s）", cfg.Activation.Message)
 
 	// ---------- HTTP 路由：OTA + WS ----------
 	mux := http.NewServeMux()

@@ -152,7 +152,7 @@ func TestOTAActivationFlow(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	am := activation.New(db, true, "请输入验证码")
+	am := activation.New(db, "请输入验证码")
 	h := NewOTAHandler("ws://192.168.1.100:8000/xiaozhi/v1/", "/xiaozhi/ota/", "/xiaozhi/v1/", false)
 	h.SetActivation(am, 3000)
 	mux := http.NewServeMux()
@@ -209,37 +209,5 @@ func TestOTAActivationFlow(t *testing.T) {
 	_ = json.Unmarshal(rec4.Body.Bytes(), &resp4)
 	if _, ok := resp4["activation"]; ok {
 		t.Fatalf("绑定后不应下发 activation: %s", rec4.Body.String())
-	}
-}
-
-// 开关关闭（默认）：即使注入了状态机也不下发 activation，/activate 返回 200。
-func TestOTAActivationDisabledByDefault(t *testing.T) {
-	db, err := store.Open(filepath.Join(t.TempDir(), "ota.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
-	am := activation.New(db, false, "")
-	h := NewOTAHandler("ws://x/xiaozhi/v1/", "/xiaozhi/ota/", "/xiaozhi/v1/", false)
-	h.SetActivation(am, 3000)
-	mux := http.NewServeMux()
-	h.Register(mux)
-
-	body := `{"version":2}`
-	req := httptest.NewRequest(http.MethodPost, "/xiaozhi/ota/", bytes.NewBufferString(body))
-	req.Header.Set("Device-Id", "aa:bb:cc:dd:ee:ff")
-	rec := httptest.NewRecorder()
-	mux.ServeHTTP(rec, req)
-	var resp map[string]any
-	_ = json.Unmarshal(rec.Body.Bytes(), &resp)
-	if _, ok := resp["activation"]; ok {
-		t.Fatal("开关关闭不应下发 activation")
-	}
-
-	req2 := httptest.NewRequest(http.MethodPost, "/xiaozhi/ota/activate", bytes.NewBufferString(`{}`))
-	rec2 := httptest.NewRecorder()
-	mux.ServeHTTP(rec2, req2)
-	if rec2.Code != http.StatusOK {
-		t.Fatalf("开关关闭 /activate 应返回 200, got %d", rec2.Code)
 	}
 }

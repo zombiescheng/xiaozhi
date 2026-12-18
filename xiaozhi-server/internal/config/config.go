@@ -84,10 +84,8 @@ type DatabaseConfig struct {
 }
 
 // ActivationConfig 设备自报验证码绑定配置。
-// Enabled 默认 false：保持现有设备免绑定直连；开启后未绑定设备需播报验证码、
-// 用户在管理台完成绑定后才能进入对话。运行时可在管理台热切换（不写回文件）。
+// 绑定为强制要求：所有设备必须先完成验证码绑定才能接入，不提供关闭开关。
 type ActivationConfig struct {
-	Enabled   bool   `yaml:"enabled"`    // 是否要求设备绑定，默认 false
 	Message   string `yaml:"message"`    // 下发给设备显示的提示文字
 	TimeoutMS int    `yaml:"timeout_ms"` // 激活下发超时，默认 3000
 }
@@ -506,7 +504,7 @@ func (c *Config) defaults() {
 	if c.Database.LLMLogBuffer <= 0 {
 		c.Database.LLMLogBuffer = 200
 	}
-	// 设备绑定：默认关闭（向后兼容），提示文字与超时有缺省值。
+	// 设备绑定：强制开启，提示文字与超时有缺省值。
 	if strings.TrimSpace(c.Activation.Message) == "" {
 		c.Activation.Message = "请在管理台输入设备播报的验证码完成绑定"
 	}

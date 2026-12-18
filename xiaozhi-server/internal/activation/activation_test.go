@@ -7,29 +7,18 @@ import (
 	"github.com/local/xiaozhi-server/internal/store"
 )
 
-func newTestManager(t *testing.T, enabled bool) *Manager {
+func newTestManager(t *testing.T) *Manager {
 	t.Helper()
 	db, err := store.Open(filepath.Join(t.TempDir(), "test.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	return New(db, enabled, "")
-}
-
-func TestDisabledAlwaysBound(t *testing.T) {
-	m := newTestManager(t, false)
-	if !m.IsBound("dev-1") {
-		t.Fatal("开关关闭时设备应视为已绑定")
-	}
-	code, _, err := m.EnsurePending(Report{DeviceID: "dev-1"})
-	if err != nil || code != "" {
-		t.Fatalf("开关关闭不应下发验证码: code=%q err=%v", code, err)
-	}
+	return New(db, "")
 }
 
 func TestFullBindFlow(t *testing.T) {
-	m := newTestManager(t, true)
+	m := newTestManager(t)
 	rep := Report{DeviceID: "AA:BB:CC:00:11:22", ClientID: "uuid-1", Board: "esp32-s3", AppVersion: "2.5.4"}
 
 	// 1. 未绑定：报到拿到验证码
@@ -72,7 +61,7 @@ func TestFullBindFlow(t *testing.T) {
 }
 
 func TestListAndUnbind(t *testing.T) {
-	m := newTestManager(t, true)
+	m := newTestManager(t)
 	_, _, _ = m.EnsurePending(Report{DeviceID: "dev-x"})
 	list, err := m.List()
 	if err != nil || len(list) != 1 {
@@ -97,13 +86,13 @@ func TestPersistence(t *testing.T) {
 	dir := t.TempDir()
 	dbPath := filepath.Join(dir, "test.db")
 	db1, _ := store.Open(dbPath)
-	m1 := New(db1, true, "")
+	m1 := New(db1, "")
 	_, _, _ = m1.EnsurePending(Report{DeviceID: "dev-persist"})
 	_ = db1.Close()
 
 	db2, _ := store.Open(dbPath)
 	defer db2.Close()
-	m2 := New(db2, true, "")
+	m2 := New(db2, "")
 	if m2.IsBound("dev-persist") {
 		t.Fatal("重启后仍应为待绑定")
 	}

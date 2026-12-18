@@ -60,41 +60,28 @@ type Report struct {
 }
 
 // Manager 绑定状态机，共享统一 SQLite 连接。
+// 设备绑定为强制要求：所有设备必须先完成验证码绑定才能接入，不提供关闭开关。
 type Manager struct {
 	db      *store.DB
 	mu      sync.Mutex
-	enabled bool // 是否要求绑定（配置开关，运行时可热切换）
 	message string
 }
 
-// New 创建 Manager。enabled 来自配置开关；message 为下发给设备的提示文字。
-func New(db *store.DB, enabled bool, message string) *Manager {
+// New 创建 Manager。message 为下发给设备的提示文字。
+// 绑定始终强制开启，无需 enabled 参数。
+func New(db *store.DB, message string) *Manager {
 	if strings.TrimSpace(message) == "" {
 		message = "请在管理台输入设备播报的验证码完成绑定"
 	}
-	return &Manager{db: db, enabled: enabled, message: message}
-}
-
-// Enabled 返回当前是否要求设备绑定。
-func (m *Manager) Enabled() bool {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.enabled
-}
-
-// SetEnabled 运行时热切换激活开关（内存态，重启后恢复配置文件值）。
-func (m *Manager) SetEnabled(v bool) {
-	m.mu.Lock()
-	m.enabled = v
-	m.mu.Unlock()
+	return &Manager{db: db, message: message}
 }
 
 // Message 返回下发给设备的提示文字。
 func (m *Manager) Message() string { return m.message }
 
-// IsBound 判断设备是否已绑定。开关关闭时一律视为已绑定（向后兼容）。
+// IsBound 判断设备是否已绑定。无 Device-Id 的设备无法归属绑定，按官方约定放行。
 func (m *Manager) IsBound(deviceID string) bool {
-	if !m.Enabled() || deviceID == "" {
+	if deviceID == "" {
 		return true
 	}
 	var status string
@@ -110,9 +97,6 @@ func (m *Manager) IsBound(deviceID string) bool {
 // 未绑定设备：若已有未过期验证码则复用（设备重启/重报到拿到同一个码），
 // 否则轮换新验证码与挑战串。
 func (m *Manager) EnsurePending(rep Report) (code, challenge string, err error) {
-	if !m.Enabled() {
-		return "", "", nil
-	}
 	rep.DeviceID = strings.TrimSpace(rep.DeviceID)
 	if rep.DeviceID == "" {
 		// 无 Device-Id 的设备无法稳定归属，按官方约定跳过激活。

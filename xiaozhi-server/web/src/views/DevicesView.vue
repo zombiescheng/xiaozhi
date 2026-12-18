@@ -3,7 +3,7 @@ import { onMounted, onUnmounted, ref } from 'vue'
 import { state } from '../store'
 import { api } from '../api'
 
-const activation = ref({ enabled: false, message: '', devices: [] })
+const activation = ref({ message: '', devices: [] })
 const code = ref('')
 const binding = ref(false)
 const msg = ref('')
@@ -14,19 +14,6 @@ async function loadActivation() {
     activation.value = await api.activation()
   } catch (e) {
     // 静默：顶部连接状态会提示
-  }
-}
-
-async function toggleEnabled() {
-  const next = !activation.value.enabled
-  try {
-    const r = await api.activationSetEnabled(next)
-    if (r.ok) {
-      activation.value.enabled = next
-      msg.value = next ? '已开启设备绑定：未绑定设备开机将播报验证码' : '已关闭设备绑定：所有设备免绑定直连'
-    }
-  } catch (e) {
-    msg.value = '切换失败：' + e.message
   }
 }
 
@@ -104,21 +91,11 @@ onUnmounted(() => clearInterval(timer))
     <div class="card panel">
       <h2>
         设备绑定（验证码自报）
-        <span class="tag" :style="activation.enabled ? '' : 'background:#f1f3f7;color:#9ca3af'">
-          {{ activation.enabled ? '已开启' : '已关闭' }}
-        </span>
+        <span class="tag">必须绑定</span>
       </h2>
 
-      <div class="switch-row">
-        <div>
-          <div style="font-size:13px;font-weight:600">要求设备绑定后才能接入</div>
-          <div class="note" style="margin-top:2px">
-            开启后：未绑定设备开机播报 6 位验证码，在此输入完成绑定；关闭时所有设备免绑定直连（默认）。
-          </div>
-        </div>
-        <button class="btn" :class="activation.enabled ? 'danger' : 'primary'" @click="toggleEnabled">
-          {{ activation.enabled ? '关闭绑定' : '开启绑定' }}
-        </button>
+      <div class="note" style="padding:2px 0 4px">
+        所有设备必须先绑定才能接入。未绑定设备开机会在屏幕显示并语音播报 6 位验证码，在此输入完成绑定后才能正常使用。
       </div>
 
       <div class="bind-box">
@@ -171,7 +148,7 @@ onUnmounted(() => clearInterval(timer))
         </table>
       </div>
       <div v-else class="empty" style="padding:20px">
-        <div class="big">◌</div>暂无报到设备<br /><span class="sub">开启绑定后，让设备开机报到即可在此看到验证码</span>
+        <div class="big">◌</div>暂无报到设备<br /><span class="sub">让未绑定设备开机报到，验证码会显示在这里</span>
       </div>
     </div>
 
@@ -182,23 +159,13 @@ onUnmounted(() => clearInterval(timer))
         2. 浏览器打开配网页 → 高级选项 → 填 OTA 地址<br />
         3. 保存重启 → 设备开机自动报到，拿到 WS 地址后连上后台<br />
         <b>全程不重烧固件</b>（M3 音乐播放才需重烧专用固件）。WiFi 需 2.4GHz。<br />
-        <b>开启绑定时</b>：设备报到后屏幕显示并语音播报 6 位验证码，在上方输入即完成绑定；验证码 10 分钟有效，过期可点「换码」。
+        <b>首次绑定</b>：设备报到后屏幕显示并语音播报 6 位验证码，在上方输入即完成绑定；未绑定设备无法接入对话。验证码 10 分钟有效，过期可点「换码」。
       </div>
     </div>
   </div>
 </template>
 
 <style scoped>
-.switch-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  padding: 12px 14px;
-  background: var(--card);
-  border: 1px solid var(--line);
-  border-radius: 10px;
-}
 .bind-box {
   margin-top: 14px;
   padding: 14px;

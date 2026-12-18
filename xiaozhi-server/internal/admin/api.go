@@ -122,7 +122,6 @@ func (s *Server) Register(mux *http.ServeMux) {
 	mux.HandleFunc("/api/admin/activation/bind", s.activationBind)
 	mux.HandleFunc("/api/admin/activation/unbind", s.activationUnbind)
 	mux.HandleFunc("/api/admin/activation/regenerate", s.activationRegenerate)
-	mux.HandleFunc("/api/admin/activation/enabled", s.activationSetEnabled)
 }
 
 // logs 返回内存中的最近日志行，管理台「运行日志」页轮询此接口。

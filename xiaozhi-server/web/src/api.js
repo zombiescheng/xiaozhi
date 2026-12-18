@@ -84,7 +84,6 @@ export const api = {
   activationBind: (code) => post('/api/admin/activation/bind', { code }),
   activationUnbind: (deviceId) => post('/api/admin/activation/unbind', { device_id: deviceId }),
   activationRegenerate: (deviceId) => post('/api/admin/activation/regenerate', { device_id: deviceId }),
-  activationSetEnabled: (enabled) => post('/api/admin/activation/enabled', { enabled }),
   logs: (limit) => get('/api/admin/logs?limit=' + (limit || 200)),
   logsClear: () => post('/api/admin/logs/clear', {}),
 }
