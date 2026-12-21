@@ -192,7 +192,7 @@ func writeJSON(w http.ResponseWriter, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
-// overview 运行时概况：运行时长、在线设备、已注册工具与服务地址。
+// overview 运行时概况：运行时长、在线设备、已注册工具。
 func (s *Server) overview(w http.ResponseWriter, r *http.Request) {
 	// 总览（含性能分析）仅管理员可见；普通账号只拿到心跳字段用于维持轮询。
 	if !isAdminRequest(r) {
@@ -204,9 +204,6 @@ func (s *Server) overview(w http.ResponseWriter, r *http.Request) {
 		"started_at":     s.startedAt.Format(time.RFC3339),
 		"online_devices": s.devices.Count(),
 		"tool_count":     len(s.tools.Specs()),
-		"listen_addr":    s.cfg.Server.ListenAddr,
-		"ws_url":         s.cfg.Server.WebSocketURL,
-		"ota_path":       s.cfg.Protocol.OTAPath,
 	})
 }
 
