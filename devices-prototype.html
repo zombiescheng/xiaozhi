@@ -1,0 +1,795 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>设备管理 · 重构原型</title>
+<style>
+  :root {
+    --bg: #f5f6f8; --panel: #ffffff; --ink: #1f2329; --sub: #6b7280; --muted: #9ca3af;
+    --line: #e6e8eb; --line-soft: #f1f3f7;
+    --brand: #2563eb; --brand-soft: #eff4ff; --brand-dark: #1d4ed8;
+    --teal: #0d9488; --teal-soft: #e9f7f5;
+    --amber: #b45309; --amber-soft: #fdf3e3;
+    --red: #dc2626; --red-soft: #fef2f2;
+    --green: #16a34a; --green-soft: #f0fdf4;
+    --radius: 10px;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { height: 100%; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    background: var(--bg); color: var(--ink); font-size: 14px; line-height: 1.6; overflow: hidden;
+  }
+  .app { display: flex; height: 100vh; overflow: hidden; }
+
+  /* 侧栏：仅作为后台外壳示意 */
+  .side { width: 208px; background: #111827; color: #cbd5e1; flex-shrink: 0; height: 100vh; overflow-y: auto; }
+  .side .logo { padding: 20px 18px; border-bottom: 1px solid #1f2937; }
+  .side .logo b { color: #fff; font-size: 15px; }
+  .side .logo span { display: block; font-size: 11px; color: #64748b; margin-top: 2px; }
+  .nav { padding: 10px 8px; }
+  .nav .group { font-size: 11px; color: #64748b; padding: 12px 12px 5px; letter-spacing: .5px; }
+  .nav a { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-radius: 7px; color: #cbd5e1; text-decoration: none; font-size: 13px; margin-bottom: 2px; cursor: default; }
+  .nav a:hover { background: #1f2937; }
+  .nav a.on { background: var(--brand); color: #fff; }
+  .nav a .dot { width: 5px; height: 5px; border-radius: 50%; background: currentColor; opacity: .55; flex-shrink: 0; }
+
+  .main { flex: 1; min-width: 0; overflow-y: auto; padding: 26px 30px 40px; }
+  .top { display: flex; align-items: flex-start; gap: 16px; margin-bottom: 16px; }
+  .top .grow { flex: 1; min-width: 0; }
+  .top h1 { font-size: 21px; font-weight: 650; display: flex; align-items: center; gap: 10px; }
+  .top p { color: var(--sub); font-size: 13px; margin-top: 4px; }
+  .top .actions { display: flex; gap: 8px; flex-shrink: 0; padding-top: 2px; }
+  .tag { font-size: 10.5px; padding: 2px 8px; border-radius: 10px; background: var(--brand-soft); color: var(--brand); font-weight: 500; }
+
+  .stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-bottom: 16px; }
+  .stat { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 13px 16px; }
+  .stat .num { font-size: 22px; font-weight: 650; line-height: 1.2; }
+  .stat .lbl { color: var(--sub); font-size: 12px; margin-top: 2px; }
+  .stat .num.teal { color: var(--teal); }
+  .stat .num.brand { color: var(--brand); }
+  .stat .num.amber { color: var(--amber); }
+
+  .toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 12px; }
+  .toolbar .search-wrap { position: relative; flex: 0 0 300px; }
+  .toolbar .search-wrap input { width: 100%; padding-left: 30px; }
+  .toolbar .search-wrap::before { content: "⌕"; position: absolute; left: 10px; top: 50%; transform: translateY(-50%); color: var(--muted); font-size: 15px; }
+  .toolbar select { width: 158px; }
+  .toolbar .grow { flex: 1; }
+  .toolbar .count { color: var(--sub); font-size: 12px; }
+
+  input, select, textarea {
+    width: 100%; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px;
+    font-size: 13px; font-family: inherit; background: #fff; color: var(--ink); outline: none; transition: .15s;
+  }
+  input:focus, select:focus, textarea:focus { border-color: #93c5fd; box-shadow: 0 0 0 3px rgba(37,99,235,.1); }
+
+  .btn {
+    border: 1px solid var(--line); background: #fff; color: var(--ink); padding: 8px 14px;
+    border-radius: 8px; cursor: pointer; font-size: 13px; font-family: inherit; transition: .15s;
+    display: inline-flex; align-items: center; gap: 6px; white-space: nowrap;
+  }
+  .btn:hover { border-color: #93c5fd; color: var(--brand); }
+  .btn.pri { background: var(--brand); color: #fff; border-color: var(--brand); font-weight: 600; }
+  .btn.pri:hover { background: var(--brand-dark); border-color: var(--brand-dark); color: #fff; }
+  .btn.sm { padding: 5px 10px; font-size: 12px; border-radius: 6px; }
+  .btn.danger { color: var(--red); }
+  .btn.danger:hover { border-color: #fca5a5; background: #fff5f5; color: var(--red); }
+  .btn.danger.solid { background: var(--red); border-color: var(--red); color: #fff; }
+  .btn.danger.solid:hover { background: #b91c1c; border-color: #b91c1c; color: #fff; }
+  .btn.link { border: 0; background: transparent; padding: 4px 6px; color: var(--brand); font-size: 12.5px; }
+  .btn.link:hover { background: var(--brand-soft); }
+  .btn.link.danger { color: var(--red); }
+  .btn.link.danger:hover { background: var(--red-soft); }
+  .btn:disabled { opacity: .42; cursor: not-allowed; }
+  .btn:disabled:hover { border-color: var(--line); color: var(--ink); background: #fff; }
+
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); }
+  .table-card { overflow: hidden; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  thead th {
+    text-align: left; padding: 11px 14px; border-bottom: 1px solid var(--line);
+    color: var(--sub); font-weight: 500; font-size: 12px; background: #fafbfc; white-space: nowrap;
+  }
+  tbody td { padding: 12px 14px; border-bottom: 1px solid var(--line-soft); vertical-align: middle; }
+  tbody tr:last-child td { border-bottom: 0; }
+  tbody tr:hover { background: #fafcff; }
+  tbody tr.pending-row { background: #fffdf8; }
+  tbody tr.pending-row:hover { background: #fffbf0; }
+  .empty { padding: 44px 20px; text-align: center; color: var(--muted); font-size: 13px; }
+  .empty .big { font-size: 28px; margin-bottom: 8px; opacity: .55; }
+
+  .dev-cell { display: flex; align-items: center; gap: 11px; min-width: 0; }
+  .dev-ic {
+    width: 36px; height: 36px; border-radius: 9px; flex-shrink: 0;
+    display: flex; align-items: center; justify-content: center; font-size: 16px;
+    background: var(--brand-soft); color: var(--brand);
+  }
+  .dev-ic.wait { background: var(--amber-soft); color: var(--amber); }
+  .dev-id { font-family: "SF Mono", Consolas, monospace; font-weight: 650; font-size: 12.5px; letter-spacing: .2px; }
+  .dev-sub { color: var(--sub); font-size: 11.5px; margin-top: 1px; display: flex; align-items: center; gap: 6px; }
+  .dev-sub .cid { font-family: "SF Mono", Consolas, monospace; font-size: 10.5px; color: var(--muted); }
+
+  .pill { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; padding: 2px 8px; border-radius: 10px; white-space: nowrap; }
+  .pill.on { background: var(--teal-soft); color: var(--teal); }
+  .pill.wait { background: var(--amber-soft); color: var(--amber); }
+  .pill.off { background: #f3f4f6; color: #6b7280; }
+  .pill.brand { background: var(--brand-soft); color: var(--brand); }
+
+  .code-wrap { display: flex; align-items: center; gap: 8px; }
+  .code-big {
+    font-family: "SF Mono", Consolas, monospace; font-size: 19px; font-weight: 700;
+    letter-spacing: 3px; color: var(--amber); font-variant-numeric: tabular-nums;
+  }
+  .code-big.expired { color: var(--muted); text-decoration: line-through; }
+  .code-mini {
+    border: 1px solid var(--line); background: #fff; color: var(--sub); font-size: 11px;
+    padding: 2px 7px; border-radius: 5px; cursor: pointer; font-family: inherit;
+  }
+  .code-mini:hover { border-color: #93c5fd; color: var(--brand); }
+  .code-ttl { font-size: 10.5px; color: var(--muted); margin-top: 1px; }
+  .code-ttl.warn { color: var(--amber); }
+
+  .mono { font-family: "SF Mono", Consolas, monospace; font-size: 12px; }
+  .dim { color: var(--sub); }
+  .small { font-size: 11.5px; color: var(--sub); }
+  .cfg-line { display: flex; flex-direction: column; gap: 1px; }
+  .cfg-line b { font-weight: 550; font-size: 12.5px; }
+  .cfg-line span { font-size: 11.5px; color: var(--sub); }
+  .op-cell { white-space: nowrap; }
+  .op-cell .btn.link + .btn.link { margin-left: 2px; }
+
+  .pager {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    padding: 12px 14px; border-top: 1px solid var(--line); background: #fafbfc; font-size: 12px; color: var(--sub);
+  }
+  .pager .pages { display: flex; align-items: center; gap: 5px; }
+  .pager button {
+    min-width: 28px; height: 28px; padding: 0 8px; border-radius: 6px; border: 1px solid var(--line);
+    background: #fff; color: var(--ink); font-size: 12px; cursor: pointer;
+  }
+  .pager button:hover:not(:disabled) { border-color: #93c5fd; color: var(--brand); }
+  .pager button.on { background: var(--brand); border-color: var(--brand); color: #fff; font-weight: 600; }
+  .pager button:disabled { opacity: .4; cursor: not-allowed; }
+
+  /* 弹窗 */
+  .modal-mask {
+    position: fixed; inset: 0; background: rgba(15, 23, 42, .45); z-index: 50;
+    display: none; align-items: flex-start; justify-content: center; padding: 6vh 16px;
+    overflow-y: auto;
+  }
+  .modal-mask.open { display: flex; }
+  .modal {
+    width: 620px; max-width: 100%; background: #fff; border-radius: 14px; box-shadow: 0 22px 60px rgba(15,23,42,.28);
+    display: flex; flex-direction: column; max-height: 88vh; animation: pop .16s ease-out;
+  }
+  .modal.narrow { width: 440px; }
+  .modal.mid { width: 540px; }
+  @keyframes pop { from { transform: translateY(8px); opacity: .6; } to { transform: none; opacity: 1; } }
+  .modal-head { display: flex; align-items: center; gap: 10px; padding: 15px 20px; border-bottom: 1px solid var(--line); flex-shrink: 0; }
+  .modal-head h3 { font-size: 15.5px; font-weight: 650; }
+  .modal-head .sub { font-size: 12px; color: var(--sub); margin-left: 2px; }
+  .modal-head .x { margin-left: auto; border: 0; background: transparent; font-size: 18px; color: var(--muted); cursor: pointer; width: 30px; height: 30px; border-radius: 7px; }
+  .modal-head .x:hover { background: #f3f4f6; color: var(--ink); }
+  .modal-body { padding: 18px 20px; overflow-y: auto; }
+  .modal-foot {
+    display: flex; align-items: center; gap: 8px; padding: 12px 20px;
+    border-top: 1px solid var(--line); background: #fafbfc; border-radius: 0 0 14px 14px; flex-shrink: 0;
+  }
+  .modal-foot .grow { flex: 1; }
+  .modal-foot .tip { font-size: 11.5px; color: var(--muted); }
+
+  /* 绑定弹窗 */
+  .bind-steps { display: grid; gap: 7px; margin-bottom: 14px; }
+  .bind-step { display: flex; gap: 9px; align-items: flex-start; font-size: 12.5px; color: #374151; }
+  .bind-step .n {
+    width: 19px; height: 19px; border-radius: 50%; background: var(--brand-soft); color: var(--brand);
+    font-size: 11px; font-weight: 650; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; margin-top: 1px;
+  }
+  .code-panel { border: 1px dashed var(--line); border-radius: 10px; padding: 14px; background: #fafbfc; margin-bottom: 10px; }
+  .code-panel label { display: block; font-size: 12px; font-weight: 600; color: #374151; margin-bottom: 7px; }
+  .code-input {
+    width: 100%; text-align: center; font-family: "SF Mono", Consolas, monospace;
+    font-size: 26px; font-weight: 700; letter-spacing: 12px; padding: 10px 6px 10px 18px; border-radius: 9px;
+  }
+  .code-input::placeholder { font-size: 14px; letter-spacing: 1px; font-weight: 400; color: var(--muted); font-family: inherit; }
+  .bind-err { color: var(--red); font-size: 12px; min-height: 18px; margin-top: 4px; }
+  .demo-hint { font-size: 11.5px; color: var(--sub); background: #f8fafc; border: 1px solid var(--line-soft); border-radius: 8px; padding: 8px 10px; line-height: 1.6; }
+  .demo-hint code { font-family: "SF Mono", Consolas, monospace; color: var(--amber); font-weight: 650; cursor: pointer; border-bottom: 1px dashed #fbbf24; }
+  .demo-hint code:hover { color: var(--brand); border-color: #93c5fd; }
+
+  /* 详情弹窗 */
+  .detail-top { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; }
+  .detail-top .dev-id { font-size: 13px; }
+  .detail-top .pill { margin-left: auto; }
+  .kv-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0 18px; border: 1px solid var(--line); border-radius: 9px; overflow: hidden; }
+  .kv { padding: 9px 12px; border-bottom: 1px solid var(--line-soft); min-width: 0; }
+  .kv .k { font-size: 11px; color: var(--muted); }
+  .kv .v { font-size: 12.5px; margin-top: 1px; word-break: break-all; }
+  .kv .v.mono { font-size: 11.5px; }
+  .kv.full { grid-column: 1 / -1; }
+  .detail-sec-t { font-size: 11.5px; font-weight: 650; color: var(--sub); letter-spacing: .3px; margin: 14px 0 7px; }
+  .timeline { border-left: 2px solid var(--line); margin-left: 5px; padding-left: 13px; display: grid; gap: 9px; }
+  .tl-item { position: relative; font-size: 12.5px; }
+  .tl-item::before {
+    content: ""; position: absolute; left: -18px; top: 5px; width: 7px; height: 7px; border-radius: 50%;
+    background: var(--brand); box-shadow: 0 0 0 2px #fff;
+  }
+  .tl-item.wait::before { background: var(--amber); }
+  .tl-item .t { font-size: 11px; color: var(--muted); margin-top: 1px; }
+
+  /* 确认弹窗 */
+  .confirm-body { padding: 18px 20px 6px; font-size: 13px; }
+  .confirm-body .warn-box { background: var(--red-soft); border: 1px solid #fecaca; color: #991b1b; border-radius: 8px; padding: 10px 12px; font-size: 12.5px; line-height: 1.6; }
+  .confirm-body .target { font-weight: 600; font-family: "SF Mono", Consolas, monospace; }
+
+  /* 接入指引 */
+  .guide-step { display: flex; gap: 11px; padding: 11px 0; border-bottom: 1px solid var(--line-soft); }
+  .guide-step:last-of-type { border-bottom: 0; }
+  .guide-step .n {
+    width: 22px; height: 22px; border-radius: 50%; background: var(--brand); color: #fff; font-size: 11.5px;
+    font-weight: 650; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; margin-top: 1px;
+  }
+  .guide-step .txt { font-size: 12.5px; line-height: 1.6; }
+  .guide-step .txt b { font-weight: 600; }
+  .guide-note { margin-top: 10px; background: #f8fafc; border: 1px solid var(--line-soft); border-radius: 8px; padding: 9px 11px; font-size: 12px; color: var(--sub); line-height: 1.65; }
+
+  /* toast */
+  .toast {
+    position: fixed; left: 50%; bottom: 28px; transform: translateX(-50%) translateY(20px);
+    background: #111827; color: #fff; padding: 10px 16px; border-radius: 9px; font-size: 13px;
+    opacity: 0; pointer-events: none; transition: .2s; z-index: 99; box-shadow: 0 10px 30px rgba(0,0,0,.2);
+  }
+  .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+  .toast.err { background: #b91c1c; }
+
+  .proto-note {
+    display: flex; gap: 8px; align-items: flex-start; background: #fffbeb; border: 1px solid #fde68a;
+    color: #92400e; border-radius: 9px; padding: 9px 12px; font-size: 12px; line-height: 1.6; margin-bottom: 16px;
+  }
+  .proto-note b { font-weight: 650; }
+
+  @media (max-width: 1080px) {
+    .stats { grid-template-columns: repeat(2, 1fr); }
+  }
+  @media (max-width: 860px) {
+    .side { display: none; }
+    .main { padding: 18px 16px 36px; }
+    .toolbar .search-wrap { flex: 1 1 100%; }
+    .kv-grid { grid-template-columns: 1fr; }
+  }
+</style>
+</head>
+<body>
+<div class="app">
+  <!-- 后台外壳（示意） -->
+  <aside class="side">
+    <div class="logo"><b>小智 · 管理台</b><span>xiaozhi-server</span></div>
+    <nav class="nav">
+      <div class="group">常规</div>
+      <a><span class="dot"></span>总览</a>
+      <a class="on"><span class="dot"></span>设备管理</a>
+      <a><span class="dot"></span>智能体管理</a>
+      <div class="group">配置</div>
+      <a><span class="dot"></span>LLM 配置</a>
+      <a><span class="dot"></span>语音合成</a>
+      <a><span class="dot"></span>音源与音乐</a>
+      <a><span class="dot"></span>天气与报时</a>
+      <a><span class="dot"></span>新闻资讯</a>
+      <div class="group">观察</div>
+      <a><span class="dot"></span>系统日志</a>
+    </nav>
+  </aside>
+
+  <main class="main">
+    <div class="top">
+      <div class="grow">
+        <h1>设备管理 <span class="tag">重构原型</span></h1>
+        <p>设备先通过 6 位验证码绑定归属账号，再在「智能体管理」中分配给某个智能体；未分配的设备使用默认智能体。</p>
+      </div>
+      <div class="actions">
+        <button class="btn" onclick="openGuide()">接入指引</button>
+        <button class="btn pri" onclick="openBind()">＋ 绑定新设备</button>
+      </div>
+    </div>
+
+    <div class="proto-note">
+      <span>◈</span>
+      <div><b>原型说明：</b>验证码绑定收进弹窗，列表改为<b>分页表格</b>（每页 10 条，走后端参数），新增搜索/状态与智能体筛选；
+        待绑定设备的验证码在表格中直接高亮并可一键复制；新增「设备详情」弹窗（基础信息 + 最近事件）；解绑/换码均有明确反馈。
+        数据为演示数据，操作会真实反映在原型中。</div>
+    </div>
+
+    <div class="stats">
+      <div class="stat"><div class="num" id="statTotal">0</div><div class="lbl">全部设备</div></div>
+      <div class="stat"><div class="num teal" id="statBound">0</div><div class="lbl">已绑定</div></div>
+      <div class="stat"><div class="num amber" id="statPending">0</div><div class="lbl">待绑定 / 验证码过期</div></div>
+      <div class="stat"><div class="num brand" id="statAssigned">0</div><div class="lbl">已分配智能体</div></div>
+    </div>
+
+    <div class="toolbar">
+      <div class="search-wrap">
+        <input id="searchInput" type="text" placeholder="搜索设备 ID / Client-Id / 板型…" oninput="onSearch()" />
+      </div>
+      <select id="statusSelect" onchange="onFilter()">
+        <option value="all">全部状态</option>
+        <option value="bound">已绑定</option>
+        <option value="pending">待绑定</option>
+        <option value="expired">验证码过期</option>
+      </select>
+      <select id="agentSelect" onchange="onFilter()">
+        <option value="all">全部智能体</option>
+        <option value="__unassigned">未分配（走默认）</option>
+        <option value="a1">小雅</option>
+        <option value="a2">段子手</option>
+        <option value="a3">耐心老师</option>
+      </select>
+      <span class="grow"></span>
+      <span class="count" id="countText"></span>
+    </div>
+
+    <div class="card table-card">
+      <table>
+        <thead>
+          <tr>
+            <th style="width: 25%">设备</th>
+            <th style="width: 9%">状态</th>
+            <th style="width: 15%">验证码</th>
+            <th style="width: 15%">所属智能体</th>
+            <th style="width: 14%">板型 / 固件</th>
+            <th style="width: 12%">最近报到</th>
+            <th style="width: 10%">操作</th>
+          </tr>
+        </thead>
+        <tbody id="tbody"></tbody>
+      </table>
+      <div class="pager">
+        <span id="pagerInfo"></span>
+        <div class="pages" id="pagerBtns"></div>
+      </div>
+    </div>
+  </main>
+</div>
+
+<!-- ===== 绑定新设备弹窗 ===== -->
+<div class="modal-mask" id="bindModal" onclick="if(event.target===this) closeModal('bindModal')">
+  <div class="modal narrow" role="dialog" aria-modal="true">
+    <div class="modal-head">
+      <h3>绑定新设备</h3>
+      <span class="sub">验证码自报</span>
+      <button class="x" onclick="closeModal('bindModal')" title="关闭">×</button>
+    </div>
+    <div class="modal-body">
+      <div class="bind-steps">
+        <div class="bind-step"><span class="n">1</span><span>新设备开机联网报到（连上后台 OTA 地址）</span></div>
+        <div class="bind-step"><span class="n">2</span><span>设备屏幕显示并语音播报 <b>6 位验证码</b></span></div>
+        <div class="bind-step"><span class="n">3</span><span>在下方输入验证码，确认后即归属当前账号</span></div>
+      </div>
+      <div class="code-panel">
+        <label>验证码</label>
+        <input id="bindCode" class="code-input" type="text" maxlength="6" inputmode="numeric"
+          placeholder="输入 6 位数字" autocomplete="off" oninput="onCodeInput(this)" onkeydown="if(event.key==='Enter')submitBind()" />
+        <div class="bind-err" id="bindErr"></div>
+      </div>
+      <div class="demo-hint">
+        演示验证码（点击填入）：
+        <code onclick="fillCode('482913')">482913</code>
+        <span class="dim">待绑定</span> ·
+        <code onclick="fillCode('730516')">730516</code>
+        <span class="dim">已过期（需先换码）</span><br />
+        验证码 10 分钟有效；绑定后设备出现在列表首位，未分配智能体时默认使用「小智」。
+      </div>
+    </div>
+    <div class="modal-foot">
+      <span class="grow"></span>
+      <button class="btn" onclick="closeModal('bindModal')">取消</button>
+      <button class="btn pri" id="bindSubmit" onclick="submitBind()">确认绑定</button>
+    </div>
+  </div>
+</div>
+
+<!-- ===== 设备详情弹窗 ===== -->
+<div class="modal-mask" id="detailModal" onclick="if(event.target===this) closeModal('detailModal')">
+  <div class="modal mid" role="dialog" aria-modal="true">
+    <div class="modal-head">
+      <h3>设备详情</h3>
+      <span class="sub" id="detailSub"></span>
+      <button class="x" onclick="closeModal('detailModal')" title="关闭">×</button>
+    </div>
+    <div class="modal-body" id="detailBody"></div>
+    <div class="modal-foot">
+      <span class="grow"></span>
+      <span class="tip" id="detailTip"></span>
+      <button class="btn" onclick="closeModal('detailModal')">关闭</button>
+    </div>
+  </div>
+</div>
+
+<!-- ===== 解绑确认弹窗 ===== -->
+<div class="modal-mask" id="unbindModal" onclick="if(event.target===this) closeModal('unbindModal')">
+  <div class="modal narrow" role="dialog" aria-modal="true">
+    <div class="modal-head">
+      <h3>解绑设备</h3>
+      <button class="x" onclick="closeModal('unbindModal')" title="关闭">×</button>
+    </div>
+    <div class="confirm-body">
+      <div class="warn-box">
+        确认解绑设备 <span class="target" id="unbindTarget"></span>？<br />
+        解绑后：该设备将失去接入权限，下次开机会重新播报验证码；同时其智能体分配会被清除，需重新绑定。
+      </div>
+    </div>
+    <div class="modal-foot">
+      <span class="grow"></span>
+      <button class="btn" onclick="closeModal('unbindModal')">取消</button>
+      <button class="btn danger solid" onclick="confirmUnbind()">确认解绑</button>
+    </div>
+  </div>
+</div>
+
+<!-- ===== 接入指引弹窗 ===== -->
+<div class="modal-mask" id="guideModal" onclick="if(event.target===this) closeModal('guideModal')">
+  <div class="modal narrow" role="dialog" aria-modal="true">
+    <div class="modal-head">
+      <h3>设备接入方式</h3>
+      <button class="x" onclick="closeModal('guideModal')" title="关闭">×</button>
+    </div>
+    <div class="modal-body">
+      <div class="guide-step"><span class="n">1</span><div class="txt">长按设备进入配网模式，连接 <b>Xiaozhi-</b> 热点</div></div>
+      <div class="guide-step"><span class="n">2</span><div class="txt">浏览器打开配网页 → 高级选项 → 填写 <b>OTA 地址</b></div></div>
+      <div class="guide-step"><span class="n">3</span><div class="txt">保存并重启，设备开机自动报到，拿到 WS 地址后连接后台</div></div>
+      <div class="guide-step"><span class="n">4</span><div class="txt">屏幕显示 / 语音播报 6 位验证码 → 在本页「绑定新设备」输入完成绑定</div></div>
+      <div class="guide-note">
+        · 全程<b>无需重烧固件</b>（M3 音乐播放需重烧专用固件）；WiFi 需 2.4GHz。<br />
+        · 验证码 10 分钟有效，过期可在列表点「换码」。<br />
+        · 未绑定设备无法进入对话；绑定后未分配智能体时使用默认智能体。
+      </div>
+    </div>
+    <div class="modal-foot">
+      <span class="grow"></span>
+      <button class="btn pri" onclick="closeModal('guideModal');openBind()">去绑定设备</button>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+  // ===== 演示数据 =====
+  const AGENTS = [
+    { id: '', name: '小智', isDefault: true },
+    { id: 'a1', name: '小雅' },
+    { id: 'a2', name: '段子手' },
+    { id: 'a3', name: '耐心老师' },
+  ];
+
+  let devices = [
+    { id: 'AA:BB:CC:11:22:33', clientId: 'c0a1b2c3-1111-4aaa-9a01-000000000001', status: 'bound', agent: 'a1',
+      board: 'esp32s3', version: '1.8.2', ua: 'esp32s3/1.8.2', created: '2026-12-10 09:12:04', bound: '2026-12-10 09:15:30',
+      lastSeen: '2 分钟前', lastSeenAbs: '2026-12-21 17:22:41',
+      events: [['设备报到', '2026-12-21 17:22:41'], ['设备报到', '2026-12-21 17:10:08'], ['完成绑定（验证码 6 位）', '2026-12-10 09:15:30']] },
+    { id: 'AA:BB:CC:11:22:34', clientId: 'c0a1b2c3-1111-4aaa-9a01-000000000002', status: 'bound', agent: '',
+      board: 'esp32c3', version: '1.8.2', ua: 'esp32c3/1.8.2', created: '2026-12-11 14:02:10', bound: '2026-12-11 14:04:22',
+      lastSeen: '18 分钟前', lastSeenAbs: '2026-12-21 17:07:02',
+      events: [['设备报到', '2026-12-21 17:07:02'], ['完成绑定', '2026-12-11 14:04:22']] },
+    { id: 'AA:BB:CC:11:22:35', clientId: 'c0a1b2c3-1111-4aaa-9a01-000000000003', status: 'bound', agent: 'a2',
+      board: 'esp32s3', version: '1.7.9', ua: 'esp32s3/1.7.9', created: '2026-12-12 10:30:00', bound: '2026-12-12 10:33:18',
+      lastSeen: '1 小时前', lastSeenAbs: '2026-12-21 16:20:55',
+      events: [['设备报到', '2026-12-21 16:20:55'], ['完成绑定', '2026-12-12 10:33:18']] },
+    { id: 'AA:BB:CC:11:22:36', clientId: 'c0a1b2c3-1111-4aaa-9a01-000000000004', status: 'bound', agent: 'a1',
+      board: 'esp32s3', version: '1.8.2', ua: 'esp32s3/1.8.2', created: '2026-12-13 08:40:21', bound: '2026-12-13 08:42:09',
+      lastSeen: '3 小时前', lastSeenAbs: '2026-12-21 14:02:11',
+      events: [['设备报到', '2026-12-21 14:02:11'], ['完成绑定', '2026-12-13 08:42:09']] },
+    { id: 'AA:BB:CC:11:22:37', clientId: 'c0a1b2c3-1111-4aaa-9a01-000000000005', status: 'bound', agent: '',
+      board: 'esp32s3', version: '1.8.0', ua: 'esp32s3/1.8.0', created: '2026-12-14 19:11:45', bound: '2026-12-14 19:13:12',
+      lastSeen: '昨天', lastSeenAbs: '2026-12-20 21:40:30',
+      events: [['设备报到', '2026-12-20 21:40:30'], ['完成绑定', '2026-12-14 19:13:12']] },
+    { id: 'AA:BB:CC:11:22:38', clientId: 'c0a1b2c3-1111-4aaa-9a01-000000000006', status: 'bound', agent: 'a3',
+      board: 'esp32s3', version: '1.8.2', ua: 'esp32s3/1.8.2', created: '2026-12-15 11:22:30', bound: '2026-12-15 11:24:51',
+      lastSeen: '昨天', lastSeenAbs: '2026-12-20 18:12:00',
+      events: [['设备报到', '2026-12-20 18:12:00'], ['完成绑定', '2026-12-15 11:24:51']] },
+    { id: 'AA:BB:CC:11:22:39', clientId: 'c0a1b2c3-1111-4aaa-9a01-000000000007', status: 'bound', agent: 'a1',
+      board: 'esp32c3', version: '1.7.9', ua: 'esp32c3/1.7.9', created: '2026-12-16 09:05:00', bound: '2026-12-16 09:07:14',
+      lastSeen: '2 天前', lastSeenAbs: '2026-12-19 20:33:47',
+      events: [['设备报到', '2026-12-19 20:33:47'], ['完成绑定', '2026-12-16 09:07:14']] },
+    { id: 'AA:BB:CC:11:22:3A', clientId: 'c0a1b2c3-1111-4aaa-9a01-000000000008', status: 'bound', agent: 'a2',
+      board: 'esp32s3', version: '1.8.2', ua: 'esp32s3/1.8.2', created: '2026-12-17 15:44:19', bound: '2026-12-17 15:46:02',
+      lastSeen: '3 天前', lastSeenAbs: '2026-12-18 09:15:22',
+      events: [['设备报到', '2026-12-18 09:15:22'], ['完成绑定', '2026-12-17 15:46:02']] },
+    { id: 'AA:BB:CC:11:22:3B', clientId: 'c0a1b2c3-1111-4aaa-9a01-000000000009', status: 'bound', agent: '',
+      board: 'esp32s3', version: '1.8.2', ua: 'esp32s3/1.8.2', created: '2026-12-18 10:20:09', bound: '2026-12-18 10:21:44',
+      lastSeen: '4 天前', lastSeenAbs: '2026-12-17 22:01:10',
+      events: [['设备报到', '2026-12-17 22:01:10'], ['完成绑定', '2026-12-18 10:21:44']] },
+    { id: 'AA:BB:CC:11:22:3C', clientId: 'c0a1b2c3-1111-4aaa-9a01-00000000000A', status: 'bound', agent: '',
+      board: 'esp32c3', version: '1.8.0', ua: 'esp32c3/1.8.0', created: '2026-12-19 13:31:27', bound: '2026-12-19 13:33:05',
+      lastSeen: '5 天前', lastSeenAbs: '2026-12-16 12:44:31',
+      events: [['设备报到', '2026-12-16 12:44:31'], ['完成绑定', '2026-12-19 13:33:05']] },
+    { id: 'AA:BB:CC:11:22:3D', clientId: 'c0a1b2c3-1111-4aaa-9a01-00000000000B', status: 'pending', code: '482913', agent: '',
+      board: 'esp32s3', version: '1.8.2', ua: 'esp32s3/1.8.2', created: '2026-12-21 17:14:02', bound: '',
+      lastSeen: '4 分钟前', lastSeenAbs: '2026-12-21 17:21:10',
+      events: [['设备报到（下发验证码 482913）', '2026-12-21 17:21:10'], ['首次报到', '2026-12-21 17:14:02']] },
+    { id: 'AA:BB:CC:11:22:3E', clientId: 'c0a1b2c3-1111-4aaa-9a01-00000000000C', status: 'pending', code: '915264', agent: '',
+      board: 'esp32c3', version: '1.8.2', ua: 'esp32c3/1.8.2', created: '2026-12-21 17:18:30', bound: '',
+      lastSeen: '1 分钟前', lastSeenAbs: '2026-12-21 17:24:01',
+      events: [['设备报到（下发验证码 915264）', '2026-12-21 17:24:01'], ['首次报到', '2026-12-21 17:18:30']] },
+    { id: 'AA:BB:CC:11:22:3F', clientId: 'c0a1b2c3-1111-4aaa-9a01-00000000000D', status: 'expired', code: '730516', agent: '',
+      board: 'esp32s3', version: '1.7.9', ua: 'esp32s3/1.7.9', created: '2026-12-21 16:02:11', bound: '',
+      lastSeen: '30 分钟前', lastSeenAbs: '2026-12-21 16:55:40',
+      events: [['设备报到（验证码 730516 已过期）', '2026-12-21 16:55:40'], ['首次报到', '2026-12-21 16:02:11']] },
+    { id: 'AA:BB:CC:11:22:40', clientId: 'c0a1b2c3-1111-4aaa-9a01-00000000000E', status: 'expired', code: '268047', agent: '',
+      board: 'esp32c3', version: '1.8.2', ua: 'esp32c3/1.8.2', created: '2026-12-21 15:20:00', bound: '',
+      lastSeen: '1 小时前', lastSeenAbs: '2026-12-21 16:01:12',
+      events: [['设备报到（验证码 268047 已过期）', '2026-12-21 16:01:12'], ['首次报到', '2026-12-21 15:20:00']] },
+  ];
+  // 给前两条待绑定 / 过期设备一个到期提示，其余用固定值展示
+  devices[10].ttl = '9:42 后过期';
+  devices[11].ttl = '6:18 后过期';
+  devices[12].ttl = '已于 16:12 过期';
+  devices[13].ttl = '已于 15:30 过期';
+  // 待绑定 / 过期设备优先展示（与后端排序一致）
+  devices = [...devices.filter((d) => d.status !== 'bound'), ...devices.filter((d) => d.status === 'bound')];
+
+  const PAGE_SIZE = 10;
+  let page = 1;
+  let keyword = '';
+  let statusFilter = 'all';
+  let agentFilter = 'all';
+  let unbindTargetId = '';
+
+  // ===== 查询（演示后端分页）=====
+  function agentOf(d) { return AGENTS.find((a) => a.id === d.agent) || AGENTS[0]; }
+  function filterDevices() {
+    const kw = keyword.trim().toLowerCase();
+    return devices.filter((d) => {
+      if (statusFilter !== 'all' && d.status !== statusFilter) return false;
+      if (agentFilter === '__unassigned') { if (d.status !== 'bound' || d.agent !== '') return false; }
+      else if (agentFilter !== 'all' && (d.status !== 'bound' || d.agent !== agentFilter)) return false;
+      if (kw) {
+        const hay = [d.id, d.clientId, d.board, d.version].join(' ').toLowerCase();
+        if (!hay.includes(kw)) return false;
+      }
+      return true;
+    });
+  }
+  function renderStats() {
+    const bound = devices.filter((d) => d.status === 'bound').length;
+    document.getElementById('statTotal').textContent = devices.length;
+    document.getElementById('statBound').textContent = bound;
+    document.getElementById('statPending').textContent = devices.length - bound;
+    document.getElementById('statAssigned').textContent = devices.filter((d) => d.status === 'bound' && d.agent).length;
+  }
+  function renderTable() {
+    const all = filterDevices();
+    const total = all.length;
+    const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
+    if (page > pages) page = pages;
+    const start = (page - 1) * PAGE_SIZE;
+    const rows = all.slice(start, start + PAGE_SIZE);
+
+    const tbody = document.getElementById('tbody');
+    if (!rows.length) {
+      tbody.innerHTML = `<tr><td colspan="7"><div class="empty"><div class="big">◌</div>没有符合条件的设备<br/><span class="small">试试清空搜索词或切换筛选条件</span></div></td></tr>`;
+    } else {
+      tbody.innerHTML = rows.map((d) => {
+        const ag = agentOf(d);
+        const isBound = d.status === 'bound';
+        const statusPill = isBound
+          ? '<span class="pill on">● 已绑定</span>'
+          : (d.status === 'pending'
+            ? '<span class="pill wait">● 待绑定</span>'
+            : '<span class="pill off">验证码过期</span>');
+
+        let codeCell;
+        if (isBound) {
+          codeCell = '<span class="dim">—</span>';
+        } else {
+          codeCell = `<div class="code-wrap">
+              <span class="code-big ${d.status === 'expired' ? 'expired' : ''}">${d.code}</span>
+              <button class="code-mini" onclick="copyCode('${d.code}')" title="复制验证码">复制</button>
+            </div>
+            <div class="code-ttl ${d.status === 'pending' ? 'warn' : ''}">${d.ttl}</div>`;
+        }
+
+        let agentCell;
+        if (!isBound) {
+          agentCell = '<span class="dim">绑定后分配</span>';
+        } else if (d.agent) {
+          agentCell = `<span class="pill brand">${ag.name}</span>`;
+        } else {
+          agentCell = `<span class="pill off">未分配</span> <span class="small">→ ${ag.name}（默认）</span>`;
+        }
+
+        const ops = isBound
+          ? `<button class="btn link" onclick="openDetail('${d.id}')">详情</button><button class="btn link danger" onclick="askUnbind('${d.id}')">解绑</button>`
+          : `<button class="btn link" onclick="openDetail('${d.id}')">详情</button><button class="btn link" onclick="regenerate('${d.id}')">换码</button>`;
+
+        return `<tr class="${isBound ? '' : 'pending-row'}">
+          <td>
+            <div class="dev-cell">
+              <div class="dev-ic ${isBound ? '' : 'wait'}">${isBound ? '▣' : '◌'}</div>
+              <div style="min-width:0">
+                <div class="dev-id">${d.id}</div>
+                <div class="dev-sub"><span class="mono">${d.clientId.slice(0, 8)}…</span>${d.ua ? `<span class="cid">${d.ua}</span>` : ''}</div>
+              </div>
+            </div>
+          </td>
+          <td>${statusPill}</td>
+          <td>${codeCell}</td>
+          <td>${agentCell}</td>
+          <td><div class="cfg-line"><b>${d.board || '—'}</b><span>${d.version || '—'}</span></div></td>
+          <td><div class="cfg-line"><b>${d.lastSeen || '—'}</b><span>${d.lastSeenAbs ? d.lastSeenAbs.slice(5, 16) : ''}</span></div></td>
+          <td class="op-cell">${ops}</td>
+        </tr>`;
+      }).join('');
+    }
+
+    document.getElementById('countText').textContent = `共 ${total} 台设备 · 每页 ${PAGE_SIZE} 条`;
+    const from = total === 0 ? 0 : start + 1;
+    const to = Math.min(start + PAGE_SIZE, total);
+    document.getElementById('pagerInfo').textContent = `第 ${from}–${to} 条，共 ${total} 条 · 第 ${page} / ${pages} 页`;
+    let btns = `<button ${page <= 1 ? 'disabled' : ''} onclick="goPage(${page - 1})">‹ 上一页</button>`;
+    for (let i = 1; i <= pages; i++) {
+      btns += `<button class="${i === page ? 'on' : ''}" onclick="goPage(${i})">${i}</button>`;
+    }
+    btns += `<button ${page >= pages ? 'disabled' : ''} onclick="goPage(${page + 1})">下一页 ›</button>`;
+    document.getElementById('pagerBtns').innerHTML = btns;
+  }
+  function goPage(p) { page = p; renderTable(); }
+  function onSearch() { keyword = document.getElementById('searchInput').value; page = 1; renderTable(); }
+  function onFilter() {
+    statusFilter = document.getElementById('statusSelect').value;
+    agentFilter = document.getElementById('agentSelect').value;
+    page = 1; renderTable();
+  }
+  function render() { renderStats(); renderTable(); }
+
+  // ===== 通用 =====
+  let toastTimer = null;
+  function toast(text, type) {
+    const el = document.getElementById('toast');
+    el.textContent = text;
+    el.className = 'toast show' + (type === 'err' ? ' err' : '');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { el.className = 'toast'; }, 2200);
+  }
+  function openModal(id) { document.getElementById(id).classList.add('open'); }
+  function closeModal(id) { document.getElementById(id).classList.remove('open'); }
+  function copyText(text) {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).catch(() => {});
+    }
+  }
+  function copyCode(code) { copyText(code); toast('已复制验证码：' + code); }
+  function nowAbs() {
+    const d = new Date();
+    const p = (n) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+  }
+  function randCode() { return String(Math.floor(100000 + Math.random() * 900000)); }
+
+  // ===== 绑定弹窗 =====
+  function openBind() {
+    document.getElementById('bindCode').value = '';
+    document.getElementById('bindErr').textContent = '';
+    openModal('bindModal');
+    setTimeout(() => document.getElementById('bindCode').focus(), 60);
+  }
+  function onCodeInput(el) { el.value = el.value.replace(/\D/g, '').slice(0, 6); }
+  function fillCode(code) {
+    document.getElementById('bindCode').value = code;
+    document.getElementById('bindErr').textContent = '';
+    document.getElementById('bindCode').focus();
+  }
+  function submitBind() {
+    const input = document.getElementById('bindCode');
+    const code = input.value.trim();
+    const err = document.getElementById('bindErr');
+    if (!/^\d{6}$/.test(code)) { err.textContent = '请输入 6 位数字验证码'; return; }
+    const target = devices.find((d) => d.status === 'pending' && d.code === code);
+    if (!target) {
+      const expired = devices.find((d) => d.status === 'expired' && d.code === code);
+      err.textContent = expired ? '验证码已过期，请让设备重新报到或在列表中点「换码」' : '验证码错误或设备尚未报到';
+      return;
+    }
+    target.status = 'bound';
+    target.bound = nowAbs();
+    target.lastSeen = '刚刚';
+    target.lastSeenAbs = nowAbs();
+    target.events.unshift(['完成绑定（验证码 ' + code + '）', target.bound]);
+    delete target.code; delete target.ttl;
+    closeModal('bindModal');
+    page = 1;
+    render();
+    toast('绑定成功：' + target.id + '，默认使用「小智」');
+  }
+
+  // ===== 换码 =====
+  function regenerate(id) {
+    const d = devices.find((x) => x.id === id);
+    if (!d || d.status === 'bound') return;
+    d.status = 'pending';
+    d.code = randCode();
+    d.ttl = '9:58 后过期';
+    d.lastSeen = '刚刚';
+    d.lastSeenAbs = nowAbs();
+    d.events.unshift(['重新下发验证码 ' + d.code, d.lastSeenAbs]);
+    render();
+    toast('已生成新验证码：' + d.code);
+  }
+
+  // ===== 详情弹窗 =====
+  function openDetail(id) {
+    const d = devices.find((x) => x.id === id);
+    if (!d) return;
+    const ag = agentOf(d);
+    const isBound = d.status === 'bound';
+    const statusPill = isBound
+      ? '<span class="pill on">● 已绑定</span>'
+      : (d.status === 'pending' ? '<span class="pill wait">● 待绑定</span>' : '<span class="pill off">验证码过期</span>');
+    document.getElementById('detailSub').textContent = d.board + ' · ' + d.version;
+    const agentVal = !isBound
+      ? '<span class="dim">绑定后分配</span>'
+      : (d.agent ? `<span class="pill brand">${ag.name}</span>` : `<span class="pill off">未分配</span> <span class="small">使用默认智能体「${ag.name}」</span>`);
+    const codeKv = isBound ? '' : `<div class="kv"><div class="k">当前验证码</div><div class="v mono" style="color:var(--amber);font-weight:700;letter-spacing:2px">${d.code}</div></div>`;
+    const body = `
+      <div class="detail-top">
+        <span class="dev-id">${d.id}</span>
+        <button class="code-mini" onclick="copyText('${d.id}');toast('已复制设备 ID')">复制 ID</button>
+        ${statusPill}
+      </div>
+      <div class="kv-grid">
+        <div class="kv full"><div class="k">Client-Id</div><div class="v mono">${d.clientId}</div></div>
+        <div class="kv"><div class="k">所属智能体</div><div class="v">${agentVal}</div></div>
+        ${codeKv || '<div class="kv"><div class="k">所属智能体说明</div><div class="v small" style="color:var(--muted)">可在「智能体管理」中调整分配；已绑定到其他智能体的设备需先解绑</div></div>'}
+        <div class="kv"><div class="k">板型</div><div class="v">${d.board}</div></div>
+        <div class="kv"><div class="k">应用版本</div><div class="v">${d.version}</div></div>
+        <div class="kv"><div class="k">首次报到</div><div class="v mono">${d.created}</div></div>
+        <div class="kv"><div class="k">绑定时间</div><div class="v mono">${d.bound || '—'}</div></div>
+        <div class="kv"><div class="k">最近报到</div><div class="v mono">${d.lastSeenAbs || '—'} <span class="dim">(${d.lastSeen})</span></div></div>
+        <div class="kv"><div class="k">User-Agent</div><div class="v mono">${d.ua || '—'}</div></div>
+      </div>
+      <div class="detail-sec-t">最近事件</div>
+      <div class="timeline">
+        ${d.events.map((e, i) => `<div class="tl-item ${i === 0 && !isBound ? 'wait' : ''}"><div>${e[0]}</div><div class="t">${e[1]}</div></div>`).join('')}
+      </div>`;
+    document.getElementById('detailBody').innerHTML = body;
+    document.getElementById('detailTip').textContent = isBound
+      ? '解绑后需重新验证码绑定'
+      : '验证码 10 分钟有效，过期请点「换码」';
+    openModal('detailModal');
+  }
+
+  // ===== 解绑 =====
+  function askUnbind(id) {
+    unbindTargetId = id;
+    document.getElementById('unbindTarget').textContent = id;
+    openModal('unbindModal');
+  }
+  function confirmUnbind() {
+    const d = devices.find((x) => x.id === unbindTargetId);
+    if (!d) return;
+    d.status = 'pending';
+    d.code = randCode();
+    d.ttl = '9:59 后过期';
+    d.agent = '';
+    d.bound = '';
+    d.lastSeen = '刚刚';
+    d.lastSeenAbs = nowAbs();
+    d.events.unshift(['已解绑（清除智能体分配）', d.lastSeenAbs]);
+    closeModal('unbindModal');
+    render();
+    toast('已解绑：' + d.id + '，下次开机会重新播报验证码');
+  }
+
+  function openGuide() { openModal('guideModal'); }
+
+  render();
+  // 便于预览弹窗：devices-prototype.html#bind / #detail / #unbind / #guide
+  const h = location.hash;
+  if (h === '#bind') openBind();
+  else if (h === '#detail') openDetail('AA:BB:CC:11:22:3D');
+  else if (h === '#unbind') askUnbind('AA:BB:CC:11:22:33');
+  else if (h === '#guide') openGuide();
+</script>
+</body>
+</html>

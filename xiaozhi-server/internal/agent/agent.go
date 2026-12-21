@@ -75,18 +75,184 @@ func (m *Manager) EnsureDefault(ownerID string) error {
 
 func defaultIDFor(ownerID string) string { return "default:" + ownerID }
 
+// ListQuery 智能体分页查询参数。
+type ListQuery struct {
+	Page     int
+	PageSize int
+	Keyword  string // 匹配名称或描述
+	Filter   string // all（默认）/ default（仅默认）/ custom（非默认）
+}
+
+// Summary 智能体页顶部统计（按账号维度，不受筛选影响）。
+type Summary struct {
+	TotalAgents     int    `json:"total_agents"`
+	DefaultID       string `json:"default_id"`
+	DefaultName     string `json:"default_name"`
+	AssignedDevices int    `json:"assigned_devices"` // 已分配给智能体的设备数
+	FreeDevices     int    `json:"free_devices"`     // 已归属账号但尚未分配的设备数
+}
+
+// ListResult 分页查询结果。
+type ListResult struct {
+	Items    []Agent
+	Total    int
+	Page     int
+	PageSize int
+	Pages    int
+	Summary  Summary
+	Names    map[string]string // 账号下全部智能体 id→名称（供设备归属展示）
+}
+
+// boundDeviceJoin 只统计仍归属该账号且处于绑定状态的设备，避免账号解绑后的陈旧分配残留。
+const boundDeviceJoin = `JOIN device_bindings b ON b.device_id=d.device_id AND b.owner_id=d.owner_id AND b.status='bound'`
+
 // List 返回某账号全部智能体（默认优先，创建时间倒序）。
 func (m *Manager) List(ownerID string) ([]Agent, error) {
 	rows, err := m.db.Query(`SELECT a.id,a.owner_id,a.name,a.description,a.system_prompt,a.greeting,
 		a.voice,a.memory_turns,a.wake_word,a.llm_channel,a.tts_engine,a.features,
 		a.is_default,a.created_at,a.updated_at,
-		(SELECT COUNT(*) FROM agent_devices d WHERE d.agent_id=a.id)
+		(SELECT COUNT(*) FROM agent_devices d `+boundDeviceJoin+` WHERE d.agent_id=a.id)
 		FROM agents a WHERE a.owner_id=? ORDER BY a.is_default DESC, a.created_at DESC`, ownerID)
 	if err != nil {
 		return nil, fmt.Errorf("查询智能体列表: %w", err)
 	}
 	defer rows.Close()
 	return scanAgents(rows)
+}
+
+// ListPage 分页查询智能体（默认优先，创建时间倒序），并返回账号维度统计。
+func (m *Manager) ListPage(ownerID string, q ListQuery) (ListResult, error) {
+	res := ListResult{Items: []Agent{}, Page: q.Page, PageSize: q.PageSize}
+	if res.Page < 1 {
+		res.Page = 1
+	}
+	if res.PageSize <= 0 {
+		res.PageSize = 10
+	}
+	if res.PageSize > 100 {
+		res.PageSize = 100
+	}
+
+	where := []string{"a.owner_id=?"}
+	args := []any{ownerID}
+	switch strings.ToLower(strings.TrimSpace(q.Filter)) {
+	case "default":
+		where = append(where, "a.is_default=1")
+	case "custom":
+		where = append(where, "a.is_default=0")
+	}
+	if kw := strings.TrimSpace(q.Keyword); kw != "" {
+		like := "%" + escapeLike(kw) + "%"
+		where = append(where, `(a.name LIKE ? ESCAPE '\' OR a.description LIKE ? ESCAPE '\')`)
+		args = append(args, like, like)
+	}
+	whereSQL := strings.Join(where, " AND ")
+
+	if err := m.db.QueryRow("SELECT COUNT(*) FROM agents a WHERE "+whereSQL, args...).Scan(&res.Total); err != nil {
+		return res, fmt.Errorf("统计智能体: %w", err)
+	}
+	res.Pages = (res.Total + res.PageSize - 1) / res.PageSize
+	if res.Pages < 1 {
+		res.Pages = 1
+	}
+	if res.Page > res.Pages {
+		res.Page = res.Pages
+	}
+
+	offset := (res.Page - 1) * res.PageSize
+	pageArgs := append(append([]any{}, args...), res.PageSize, offset)
+	rows, err := m.db.Query(`SELECT a.id,a.owner_id,a.name,a.description,a.system_prompt,a.greeting,
+		a.voice,a.memory_turns,a.wake_word,a.llm_channel,a.tts_engine,a.features,
+		a.is_default,a.created_at,a.updated_at,
+		(SELECT COUNT(*) FROM agent_devices d `+boundDeviceJoin+` WHERE d.agent_id=a.id)
+		FROM agents a WHERE `+whereSQL+` ORDER BY a.is_default DESC, a.created_at DESC LIMIT ? OFFSET ?`, pageArgs...)
+	if err != nil {
+		return res, fmt.Errorf("查询智能体列表: %w", err)
+	}
+	items, err := scanAgents(rows)
+	rows.Close()
+	if err != nil {
+		return res, err
+	}
+
+	// 回填当前页各智能体已绑定的设备 ID，供列表展示芯片。
+	if len(items) > 0 {
+		devByAgent, derr := m.boundDevicesByAgent(ownerID)
+		if derr != nil {
+			return res, derr
+		}
+		for i := range items {
+			if devs := devByAgent[items[i].ID]; len(devs) > 0 {
+				items[i].Devices = devs
+				items[i].DeviceCount = len(devs)
+			}
+		}
+	}
+	res.Items = items
+
+	summary, err := m.summary(ownerID)
+	if err != nil {
+		return res, err
+	}
+	res.Summary = summary
+	res.Names = map[string]string{}
+	if nrows, nerr := m.db.Query("SELECT id, name FROM agents WHERE owner_id=?", ownerID); nerr == nil {
+		for nrows.Next() {
+			var id, name string
+			if nrows.Scan(&id, &name) == nil {
+				res.Names[id] = name
+			}
+		}
+		nrows.Close()
+	}
+	return res, nil
+}
+
+// boundDevicesByAgent 返回该账号下各智能体当前已绑定的设备（只含仍归属账号且已绑定的设备）。
+func (m *Manager) boundDevicesByAgent(ownerID string) (map[string][]string, error) {
+	rows, err := m.db.Query(`SELECT d.agent_id, d.device_id FROM agent_devices d `+boundDeviceJoin+`
+		WHERE d.owner_id=? ORDER BY d.bound_at`, ownerID)
+	if err != nil {
+		return nil, fmt.Errorf("查询智能体设备: %w", err)
+	}
+	defer rows.Close()
+	out := make(map[string][]string)
+	for rows.Next() {
+		var ag, dev string
+		if err := rows.Scan(&ag, &dev); err != nil {
+			return nil, err
+		}
+		out[ag] = append(out[ag], dev)
+	}
+	return out, rows.Err()
+}
+
+func (m *Manager) summary(ownerID string) (Summary, error) {
+	var s Summary
+	if err := m.db.QueryRow("SELECT COUNT(*) FROM agents WHERE owner_id=?", ownerID).Scan(&s.TotalAgents); err != nil {
+		return s, fmt.Errorf("统计智能体: %w", err)
+	}
+	_ = m.db.QueryRow("SELECT id, name FROM agents WHERE owner_id=? AND is_default=1 LIMIT 1", ownerID).Scan(&s.DefaultID, &s.DefaultName)
+	var bound int
+	if err := m.db.QueryRow("SELECT COUNT(*) FROM device_bindings WHERE owner_id=? AND status='bound'", ownerID).Scan(&bound); err != nil {
+		return s, fmt.Errorf("统计账号设备: %w", err)
+	}
+	var assigned int
+	if err := m.db.QueryRow(`SELECT COUNT(DISTINCT d.device_id) FROM agent_devices d `+boundDeviceJoin+`
+		JOIN agents a ON a.id=d.agent_id AND a.owner_id=d.owner_id WHERE d.owner_id=?`, ownerID).Scan(&assigned); err != nil {
+		return s, fmt.Errorf("统计已分配设备: %w", err)
+	}
+	s.AssignedDevices = assigned
+	s.FreeDevices = bound - assigned
+	if s.FreeDevices < 0 {
+		s.FreeDevices = 0
+	}
+	return s, nil
+}
+
+func escapeLike(s string) string {
+	r := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+	return r.Replace(s)
 }
 
 func scanAgents(rows *sql.Rows) ([]Agent, error) {
@@ -136,7 +302,8 @@ func (m *Manager) Get(ownerID, id string) (Agent, error) {
 
 // Devices 返回绑定到指定智能体的设备 ID 列表（按 owner 过滤）。
 func (m *Manager) Devices(ownerID, agentID string) ([]string, error) {
-	rows, err := m.db.Query("SELECT device_id FROM agent_devices WHERE agent_id=? AND owner_id=? ORDER BY bound_at", agentID, ownerID)
+	rows, err := m.db.Query(`SELECT d.device_id FROM agent_devices d `+boundDeviceJoin+`
+		WHERE d.agent_id=? AND d.owner_id=? ORDER BY d.bound_at`, agentID, ownerID)
 	if err != nil {
 		return nil, fmt.Errorf("查询智能体设备: %w", err)
 	}
@@ -154,7 +321,8 @@ func (m *Manager) Devices(ownerID, agentID string) ([]string, error) {
 
 // DeviceAgents 返回某账号所有设备的智能体归属映射。
 func (m *Manager) DeviceAgents(ownerID string) (map[string]string, error) {
-	rows, err := m.db.Query("SELECT device_id,agent_id FROM agent_devices WHERE owner_id=?", ownerID)
+	rows, err := m.db.Query(`SELECT d.device_id,d.agent_id FROM agent_devices d `+boundDeviceJoin+`
+		WHERE d.owner_id=?`, ownerID)
 	if err != nil {
 		return nil, err
 	}
@@ -220,7 +388,7 @@ func (m *Manager) Update(ownerID string, in Agent) (Agent, error) {
 	return m.Get(ownerID, in.ID)
 }
 
-// Delete 删除智能体（校验 owner）。名下设备回归该账号默认智能体。
+// Delete 删除智能体（校验 owner）。默认智能体不可删除；非默认智能体名下设备解除分配。
 func (m *Manager) Delete(ownerID, id string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -235,38 +403,21 @@ func (m *Manager) Delete(ownerID, id string) error {
 	if err := m.db.QueryRow("SELECT is_default FROM agents WHERE id=? AND owner_id=?", id, ownerID).Scan(&isDefault); err != nil {
 		return errors.New("智能体不存在")
 	}
-	defID := defaultIDFor(ownerID)
+	if isDefault == 1 {
+		return errors.New("默认智能体不可删除，请先将其他智能体设为默认")
+	}
 	tx, err := m.db.Begin()
 	if err != nil {
 		return err
 	}
-	if isDefault == 1 {
-		if _, err := tx.Exec("DELETE FROM agent_devices WHERE agent_id=? AND owner_id=?", id, ownerID); err != nil {
-			tx.Rollback()
-			return err
-		}
-		if _, err := tx.Exec("DELETE FROM agents WHERE id=?", id); err != nil {
-			tx.Rollback()
-			return err
-		}
-		// 切换另一个智能体为默认（限定 owner）。
-		if _, err := tx.Exec("UPDATE agents SET is_default=1 WHERE id=(SELECT id FROM agents WHERE owner_id=? LIMIT 1)", ownerID); err != nil {
-			tx.Rollback()
-			return err
-		}
-		if _, err := tx.Exec("UPDATE agents SET is_default=0 WHERE id<>? AND owner_id=?", defID, ownerID); err != nil {
-			tx.Rollback()
-			return err
-		}
-	} else {
-		if _, err := tx.Exec(`UPDATE agent_devices SET agent_id=? WHERE agent_id=? AND owner_id=?`, defID, id, ownerID); err != nil {
-			tx.Rollback()
-			return err
-		}
-		if _, err := tx.Exec("DELETE FROM agents WHERE id=?", id); err != nil {
-			tx.Rollback()
-			return err
-		}
+	// 删除非默认智能体：其名下设备解除分配，连接时自动回退默认智能体。
+	if _, err := tx.Exec("DELETE FROM agent_devices WHERE agent_id=? AND owner_id=?", id, ownerID); err != nil {
+		tx.Rollback()
+		return err
+	}
+	if _, err := tx.Exec("DELETE FROM agents WHERE id=?", id); err != nil {
+		tx.Rollback()
+		return err
 	}
 	return tx.Commit()
 }
@@ -317,6 +468,12 @@ func (m *Manager) Bind(ownerID, agentID string, deviceIDs []string) error {
 		if err := tx.QueryRow("SELECT COUNT(*) FROM device_bindings WHERE device_id=? AND owner_id=?", dev, ownerID).Scan(&owned); err != nil || owned == 0 {
 			tx.Rollback()
 			return fmt.Errorf("设备 %s 不属于当前账号或尚未绑定", dev)
+		}
+		// 已绑定到其他智能体的设备不允许直接抢占，必须先在原智能体解绑。
+		var curAgent string
+		if err := tx.QueryRow("SELECT agent_id FROM agent_devices WHERE device_id=?", dev).Scan(&curAgent); err == nil && curAgent != "" && curAgent != agentID {
+			tx.Rollback()
+			return fmt.Errorf("设备 %s 已绑定到其他智能体，请先解绑", dev)
 		}
 		if _, err := tx.Exec(`INSERT INTO agent_devices(device_id,agent_id,owner_id,bound_at) VALUES(?,?,?,?)
 			ON CONFLICT(device_id) DO UPDATE SET agent_id=excluded.agent_id,bound_at=excluded.bound_at`,

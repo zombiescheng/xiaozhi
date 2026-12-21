@@ -1,0 +1,998 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>智能体管理 · 重构原型</title>
+<style>
+  :root {
+    --bg: #f5f6f8; --panel: #ffffff; --ink: #1f2329; --sub: #6b7280; --muted: #9ca3af;
+    --line: #e6e8eb; --line-soft: #f1f3f7;
+    --brand: #2563eb; --brand-soft: #eff4ff; --brand-dark: #1d4ed8;
+    --teal: #0d9488; --teal-soft: #e9f7f5;
+    --amber: #b45309; --amber-soft: #fdf3e3;
+    --red: #dc2626; --red-soft: #fef2f2;
+    --green: #16a34a; --green-soft: #f0fdf4;
+    --radius: 10px;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { height: 100%; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    background: var(--bg); color: var(--ink); font-size: 14px; line-height: 1.6; overflow: hidden;
+  }
+  .app { display: flex; height: 100vh; overflow: hidden; }
+
+  /* 侧栏：仅作为后台外壳示意 */
+  .side { width: 208px; background: #111827; color: #cbd5e1; flex-shrink: 0; height: 100vh; overflow-y: auto; }
+  .side .logo { padding: 20px 18px; border-bottom: 1px solid #1f2937; }
+  .side .logo b { color: #fff; font-size: 15px; }
+  .side .logo span { display: block; font-size: 11px; color: #64748b; margin-top: 2px; }
+  .nav { padding: 10px 8px; }
+  .nav .group { font-size: 11px; color: #64748b; padding: 12px 12px 5px; letter-spacing: .5px; }
+  .nav a { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-radius: 7px; color: #cbd5e1; text-decoration: none; font-size: 13px; margin-bottom: 2px; cursor: default; }
+  .nav a:hover { background: #1f2937; }
+  .nav a.on { background: var(--brand); color: #fff; }
+  .nav a .dot { width: 5px; height: 5px; border-radius: 50%; background: currentColor; opacity: .65; }
+
+  .main { flex: 1; min-width: 0; padding: 24px 30px 40px; max-width: 1240px; height: 100vh; overflow-y: auto; }
+  .top { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; margin-bottom: 16px; }
+  .top h1 { font-size: 21px; font-weight: 650; display: flex; align-items: center; gap: 10px; }
+  .top p { color: var(--sub); font-size: 13px; margin-top: 4px; }
+  .tag { font-size: 10.5px; padding: 2px 8px; border-radius: 10px; background: var(--brand-soft); color: var(--brand); font-weight: 500; }
+
+  .stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-bottom: 16px; }
+  .stat { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 13px 16px; }
+  .stat .num { font-size: 22px; font-weight: 650; line-height: 1.2; }
+  .stat .lbl { color: var(--sub); font-size: 12px; margin-top: 2px; }
+  .stat .num.teal { color: var(--teal); }
+  .stat .num.brand { color: var(--brand); }
+
+  .toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 12px; }
+  .toolbar .search-wrap { position: relative; flex: 0 0 300px; }
+  .toolbar .search-wrap input { width: 100%; padding-left: 30px; }
+  .toolbar .search-wrap::before { content: "⌕"; position: absolute; left: 10px; top: 50%; transform: translateY(-50%); color: var(--muted); font-size: 15px; }
+  .toolbar select { width: 150px; }
+  .toolbar .grow { flex: 1; }
+  .toolbar .count { color: var(--sub); font-size: 12px; }
+
+  input, select, textarea {
+    width: 100%; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px;
+    font-size: 13px; font-family: inherit; background: #fff; color: var(--ink); outline: none; transition: .15s;
+  }
+  input:focus, select:focus, textarea:focus { border-color: #93c5fd; box-shadow: 0 0 0 3px rgba(37,99,235,.1); }
+  textarea { resize: vertical; line-height: 1.65; }
+
+  .btn {
+    border: 1px solid var(--line); background: #fff; color: var(--ink); padding: 8px 14px;
+    border-radius: 8px; cursor: pointer; font-size: 13px; font-family: inherit; transition: .15s;
+    display: inline-flex; align-items: center; gap: 6px; white-space: nowrap;
+  }
+  .btn:hover { border-color: #93c5fd; color: var(--brand); }
+  .btn.pri { background: var(--brand); color: #fff; border-color: var(--brand); font-weight: 600; }
+  .btn.pri:hover { background: var(--brand-dark); border-color: var(--brand-dark); color: #fff; }
+  .btn.sm { padding: 5px 10px; font-size: 12px; border-radius: 6px; }
+  .btn.danger { color: var(--red); }
+  .btn.danger:hover { border-color: #fca5a5; background: #fff5f5; color: var(--red); }
+  .btn.link { border: 0; background: transparent; padding: 4px 6px; color: var(--brand); font-size: 12.5px; }
+  .btn.link:hover { background: var(--brand-soft); }
+  .btn.link.danger { color: var(--red); }
+  .btn.link.danger:hover { background: var(--red-soft); }
+  .btn:disabled { opacity: .45; cursor: not-allowed; }
+  .btn:disabled:hover { border-color: var(--line); color: var(--ink); background: #fff; }
+
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); }
+  .table-card { overflow: hidden; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  thead th {
+    text-align: left; padding: 11px 14px; border-bottom: 1px solid var(--line);
+    color: var(--sub); font-weight: 500; font-size: 12px; background: #fafbfc; white-space: nowrap;
+  }
+  tbody td { padding: 13px 14px; border-bottom: 1px solid var(--line-soft); vertical-align: middle; }
+  tbody tr:last-child td { border-bottom: 0; }
+  tbody tr:hover { background: #fafcff; }
+  .empty { padding: 44px 20px; text-align: center; color: var(--muted); font-size: 13px; }
+  .empty .big { font-size: 28px; margin-bottom: 8px; opacity: .55; }
+
+  .agent-cell { display: flex; align-items: center; gap: 11px; min-width: 0; }
+  .avatar {
+    width: 36px; height: 36px; border-radius: 9px; flex-shrink: 0;
+    display: flex; align-items: center; justify-content: center; font-size: 14px; font-weight: 600;
+    background: var(--brand-soft); color: var(--brand);
+  }
+  .avatar.t1 { background: #eef2ff; color: #4f46e5; }
+  .avatar.t2 { background: var(--teal-soft); color: var(--teal); }
+  .avatar.t3 { background: var(--amber-soft); color: var(--amber); }
+  .avatar.t4 { background: #fdf2f8; color: #db2777; }
+  .agent-name { font-weight: 600; display: flex; align-items: center; gap: 7px; }
+  .agent-desc { color: var(--sub); font-size: 11.5px; margin-top: 1px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 300px; }
+  .agent-cell .txt { min-width: 0; }
+
+  .pill { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; padding: 2px 8px; border-radius: 10px; white-space: nowrap; }
+  .pill.on { background: var(--teal-soft); color: var(--teal); }
+  .pill.off { background: #f3f4f6; color: #6b7280; }
+  .pill.default { background: #fef3c7; color: #b45309; }
+  .pill.warn { background: var(--amber-soft); color: var(--amber); }
+  .pill.mock { background: #f3f4f6; color: #6b7280; }
+
+  .mono { font-family: "SF Mono", Consolas, monospace; font-size: 12px; }
+  .dim { color: var(--sub); }
+  .small { font-size: 11.5px; color: var(--sub); }
+
+  .cfg-line { display: flex; flex-direction: column; gap: 2px; }
+  .cfg-line b { font-weight: 550; font-size: 12.5px; }
+  .cfg-line span { font-size: 11.5px; color: var(--sub); }
+
+  .dev-chips { display: flex; flex-wrap: wrap; gap: 5px; max-width: 230px; }
+  .dev-chip {
+    font-family: "SF Mono", Consolas, monospace; font-size: 10.5px; padding: 2px 6px;
+    border-radius: 5px; background: #f3f4f6; color: #4b5563; border: 1px solid #e5e7eb;
+  }
+  .dev-chip.more { background: var(--brand-soft); border-color: #dbeafe; color: var(--brand); }
+  .op-cell { white-space: nowrap; }
+  .op-cell .btn.link + .btn.link { margin-left: 2px; }
+
+  .pager {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    padding: 12px 14px; border-top: 1px solid var(--line); background: #fafbfc; font-size: 12px; color: var(--sub);
+  }
+  .pager .pages { display: flex; align-items: center; gap: 5px; }
+  .pager button {
+    min-width: 28px; height: 28px; padding: 0 8px; border-radius: 6px; border: 1px solid var(--line);
+    background: #fff; color: var(--ink); font-size: 12px; cursor: pointer;
+  }
+  .pager button:hover:not(:disabled) { border-color: #93c5fd; color: var(--brand); }
+  .pager button.on { background: var(--brand); border-color: var(--brand); color: #fff; font-weight: 600; }
+  .pager button:disabled { opacity: .4; cursor: not-allowed; }
+
+  /* 弹窗 */
+  .modal-mask {
+    position: fixed; inset: 0; background: rgba(15, 23, 42, .45); z-index: 50;
+    display: none; align-items: flex-start; justify-content: center; padding: 4vh 16px;
+    overflow-y: auto;
+  }
+  .modal-mask.open { display: flex; }
+  .modal {
+    width: 960px; max-width: 100%; background: #fff; border-radius: 14px; box-shadow: 0 22px 60px rgba(15,23,42,.28);
+    display: flex; flex-direction: column; max-height: 92vh; animation: pop .16s ease-out;
+  }
+  .modal.narrow { width: 440px; }
+  @keyframes pop { from { transform: translateY(8px); opacity: .6; } to { transform: none; opacity: 1; } }
+  .modal-head { display: flex; align-items: center; gap: 10px; padding: 15px 20px; border-bottom: 1px solid var(--line); flex-shrink: 0; }
+  .modal-head h3 { font-size: 15.5px; font-weight: 650; }
+  .modal-head .sub { font-size: 12px; color: var(--sub); margin-left: 2px; }
+  .modal-head .x { margin-left: auto; border: 0; background: transparent; font-size: 18px; color: var(--muted); cursor: pointer; width: 30px; height: 30px; border-radius: 7px; }
+  .modal-head .x:hover { background: #f3f4f6; color: var(--ink); }
+  .modal-body { padding: 18px 20px; overflow-y: auto; }
+  .modal-foot {
+    display: flex; align-items: center; gap: 8px; padding: 12px 20px;
+    border-top: 1px solid var(--line); background: #fafbfc; border-radius: 0 0 14px 14px; flex-shrink: 0;
+  }
+  .modal-foot .grow { flex: 1; }
+  .modal-foot .tip { font-size: 11.5px; color: var(--muted); }
+
+  .form-grid2 { display: grid; grid-template-columns: 1.12fr .88fr; gap: 22px; align-items: start; }
+  .form-grid2 .col { min-width: 0; }
+  .sec { margin-bottom: 16px; }
+  .sec:last-child { margin-bottom: 0; }
+  .sec-t {
+    font-size: 11.5px; font-weight: 650; color: var(--sub); letter-spacing: .3px;
+    margin-bottom: 8px; display: flex; align-items: center; gap: 6px;
+  }
+  .sec-t .hint { font-weight: 400; color: var(--muted); font-size: 11px; letter-spacing: 0; }
+  .field { margin-bottom: 12px; }
+  .field:last-child { margin-bottom: 0; }
+  .field > label { display: block; font-size: 12.5px; font-weight: 600; color: #374151; margin-bottom: 5px; }
+  .field .hint { font-size: 11px; color: var(--muted); font-weight: 400; }
+  .field-row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  .req { color: var(--red); }
+
+  .tpl-row { display: flex; flex-wrap: wrap; gap: 6px; }
+  .tpl-btn { border: 1px solid var(--line); background: #fff; color: var(--brand); padding: 4px 10px; border-radius: 6px; font-size: 11.5px; cursor: pointer; font-family: inherit; }
+  .tpl-btn:hover { background: var(--brand-soft); }
+
+  .feature-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; }
+  .feature-item {
+    display: flex; align-items: center; gap: 7px; padding: 7px 9px; cursor: pointer;
+    border: 1px solid var(--line); border-radius: 7px; background: #fff; font-size: 12.5px; transition: .12s;
+  }
+  .feature-item:hover { border-color: #93c5fd; }
+  .feature-item input[type="checkbox"] { width: 14px; height: 14px; accent-color: var(--brand); flex-shrink: 0; }
+  .feature-item .fid { margin-left: auto; color: var(--muted); font-size: 10.5px; font-family: "SF Mono", Consolas, monospace; }
+  .feature-item.all { background: #f8fafc; font-weight: 600; }
+
+  /* 模型选择卡片 */
+  .pick-box { border: 1px solid var(--line); border-radius: 9px; padding: 12px; background: #fafbfc; }
+  .pick-box + .pick-box { margin-top: 10px; }
+  .pick-row { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+  .pick-row .lab { font-size: 12.5px; font-weight: 600; color: #374151; }
+  .pick-row .badge { margin-left: auto; font-size: 10.5px; padding: 2px 7px; border-radius: 9px; background: var(--teal-soft); color: var(--teal); }
+  .pick-note { margin-top: 6px; font-size: 11px; color: var(--sub); line-height: 1.5; }
+
+  /* 设备选择 */
+  .dev-picker { border: 1px solid var(--line); border-radius: 9px; overflow: hidden; background: #fff; }
+  .dev-search { padding: 8px; border-bottom: 1px solid var(--line-soft); background: #fafbfc; }
+  .dev-search input { padding: 6px 9px; font-size: 12px; }
+  .dev-group-t { padding: 7px 10px; font-size: 10.5px; font-weight: 650; color: var(--muted); letter-spacing: .3px; background: #fcfcfd; border-bottom: 1px solid var(--line-soft); display: flex; align-items: center; gap: 6px; }
+  .dev-group-t .n { font-weight: 500; color: var(--muted); }
+  .dev-row {
+    display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-bottom: 1px solid var(--line-soft);
+    cursor: pointer; font-size: 12px;
+  }
+  .dev-row:last-child { border-bottom: 0; }
+  .dev-row:hover { background: #f8fafc; }
+  .dev-row input[type="checkbox"] { width: 14px; height: 14px; accent-color: var(--brand); flex-shrink: 0; }
+  .dev-row .did { font-family: "SF Mono", Consolas, monospace; font-weight: 600; }
+  .dev-row .dmeta { margin-left: auto; color: var(--muted); font-size: 10.5px; text-align: right; }
+  .dev-list-scroll { max-height: 190px; overflow-y: auto; }
+  .dev-selected-bar { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 8px; min-height: 0; }
+  .dev-empty { padding: 14px 12px; color: var(--muted); font-size: 12px; text-align: center; }
+  .group-fold { cursor: pointer; user-select: none; }
+  .group-fold:hover { color: var(--sub); }
+  .fold-arrow { display: inline-block; transition: transform .15s; font-size: 9px; }
+  .fold-arrow.open { transform: rotate(90deg); }
+  .tr-note { font-size: 10.5px; color: var(--amber); }
+  .dev-row.other { background: #fffdf8; }
+  .dev-row.other .did { color: #7c2d12; }
+
+  /* 删除确认 */
+  .confirm-body { padding: 18px 20px 6px; font-size: 13px; }
+  .confirm-body .warn-box { background: var(--red-soft); border: 1px solid #fecaca; color: #991b1b; border-radius: 8px; padding: 10px 12px; font-size: 12.5px; line-height: 1.6; }
+  .confirm-body .target { font-weight: 600; }
+
+  /* toast */
+  .toast {
+    position: fixed; left: 50%; bottom: 28px; transform: translateX(-50%) translateY(20px);
+    background: #111827; color: #fff; padding: 10px 16px; border-radius: 9px; font-size: 13px;
+    opacity: 0; pointer-events: none; transition: .2s; z-index: 99; box-shadow: 0 10px 30px rgba(0,0,0,.2);
+  }
+  .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+  .toast.err { background: #b91c1c; }
+
+  .proto-note {
+    display: flex; gap: 8px; align-items: flex-start; background: #fffbeb; border: 1px solid #fde68a;
+    color: #92400e; border-radius: 9px; padding: 9px 12px; font-size: 12px; line-height: 1.6; margin-bottom: 16px;
+  }
+  .proto-note b { font-weight: 650; }
+
+  @media (max-width: 1080px) {
+    .stats { grid-template-columns: repeat(2, 1fr); }
+    .form-grid2 { grid-template-columns: 1fr; }
+  }
+  @media (max-width: 860px) {
+    .side { display: none; }
+    .main { padding: 18px 16px 36px; }
+    .toolbar .search-wrap { flex: 1 1 100%; }
+    .agent-desc { max-width: 180px; }
+  }
+</style>
+</head>
+<body>
+<div class="app">
+  <!-- 后台外壳（示意） -->
+  <aside class="side">
+    <div class="logo"><b>小智 · 管理台</b><span>xiaozhi-server</span></div>
+    <nav class="nav">
+      <div class="group">常规</div>
+      <a><span class="dot"></span>总览</a>
+      <a><span class="dot"></span>设备</a>
+      <a class="on"><span class="dot"></span>智能体管理</a>
+      <div class="group">配置</div>
+      <a><span class="dot"></span>LLM 配置</a>
+      <a><span class="dot"></span>语音合成</a>
+      <a><span class="dot"></span>音源与音乐</a>
+      <a><span class="dot"></span>天气与报时</a>
+      <a><span class="dot"></span>新闻资讯</a>
+      <div class="group">观察</div>
+      <a><span class="dot"></span>系统日志</a>
+    </nav>
+  </aside>
+
+  <main class="main">
+    <div class="top">
+      <div>
+        <h1>智能体管理 <span class="tag">重构原型</span></h1>
+        <p>每个智能体拥有独立人设、LLM、TTS 方案与功能集，并可绑定多台设备；未绑定设备使用默认智能体。</p>
+      </div>
+      <button class="btn pri" onclick="openCreate()">＋ 新增智能体</button>
+    </div>
+
+    <div class="proto-note">
+      <span>◈</span>
+      <div><b>原型说明：</b>列表支持搜索、筛选与分页；新增/编辑都在弹窗中完成，原页面不跳动。
+        设备选择优先展示「未绑定设备」（可多选），已绑定到其他智能体的设备收在折叠分组里，勾选会转移归属。
+        数据为演示数据，操作会真实反映在原型中。</div>
+    </div>
+
+    <div class="stats">
+      <div class="stat"><div class="num" id="statTotal">0</div><div class="lbl">智能体</div></div>
+      <div class="stat"><div class="num brand" id="statDevices">0</div><div class="lbl">已绑定设备</div></div>
+      <div class="stat"><div class="num teal" id="statFree">0</div><div class="lbl">未绑定设备（可分配）</div></div>
+      <div class="stat"><div class="num" id="statDefault">—</div><div class="lbl">默认智能体</div></div>
+    </div>
+
+    <div class="toolbar">
+      <div class="search-wrap">
+        <input id="searchInput" type="text" placeholder="搜索助手名称或描述…" oninput="onSearch()" />
+      </div>
+      <select id="filterSelect" onchange="onFilter()">
+        <option value="all">全部智能体</option>
+        <option value="default">仅默认</option>
+        <option value="custom">非默认</option>
+      </select>
+      <span class="grow"></span>
+      <span class="count" id="countText"></span>
+    </div>
+
+    <div class="card table-card">
+      <table>
+        <thead>
+          <tr>
+            <th style="width: 32%">助手</th>
+            <th style="width: 8%">状态</th>
+            <th style="width: 17%">LLM 模型</th>
+            <th style="width: 15%">TTS 方案</th>
+            <th style="width: 17%">绑定设备</th>
+            <th style="width: 11%">操作</th>
+          </tr>
+        </thead>
+        <tbody id="tbody"></tbody>
+      </table>
+      <div class="pager">
+        <span id="pagerInfo"></span>
+        <div class="pages" id="pagerBtns"></div>
+      </div>
+    </div>
+  </main>
+</div>
+
+<!-- ===== 新增 / 编辑弹窗 ===== -->
+<div class="modal-mask" id="agentModal" onclick="if(event.target===this) closeModal()">
+  <div class="modal" role="dialog" aria-modal="true">
+    <div class="modal-head">
+      <h3 id="modalTitle">新增智能体</h3>
+      <span class="sub" id="modalSub"></span>
+      <button class="x" onclick="closeModal()" title="关闭">×</button>
+    </div>
+    <div class="modal-body">
+      <div class="form-grid2">
+        <!-- 左栏：人设与语音 -->
+        <div class="col">
+          <div class="sec">
+            <div class="sec-t">基础信息</div>
+            <div class="field">
+              <label>助手名称 <span class="req">*</span></label>
+              <input id="f-name" type="text" placeholder="例如：小智" />
+            </div>
+            <div class="field">
+              <label>角色描述 <span class="hint">仅后台展示</span></label>
+              <input id="f-desc" type="text" placeholder="一句话描述这个智能体的用途" />
+            </div>
+          </div>
+
+          <div class="sec">
+            <div class="sec-t">角色人设 <span class="hint">点击模板可快速填入示例人设</span></div>
+            <div class="field">
+              <div class="tpl-row" id="tplRow"></div>
+            </div>
+            <div class="field">
+              <label>角色介绍（System Prompt）</label>
+              <textarea id="f-prompt" rows="7" placeholder="描述这个智能体的身份、性格与说话风格。留空则使用系统内置人设。"></textarea>
+              <div class="hint" style="margin-top:4px">系统会在人设后自动附加当前日期与工具调用约定，无需重复书写。</div>
+            </div>
+          </div>
+
+          <div class="sec">
+            <div class="sec-t">语音与交互</div>
+            <div class="field-row">
+              <div class="field">
+                <label>欢迎语</label>
+                <input id="f-greeting" type="text" placeholder="设备接入后主动播报；留空不播报" />
+              </div>
+              <div class="field">
+                <label>TTS 音色 <span class="hint">留空用默认</span></label>
+                <input id="f-voice" type="text" placeholder="如 zh-CN-XiaoxiaoNeural" />
+              </div>
+            </div>
+            <div class="field-row">
+              <div class="field">
+                <label>唤醒词 <span class="hint">展示用</span></label>
+                <input id="f-wake" type="text" placeholder="实际由固件处理" />
+              </div>
+              <div class="field">
+                <label>记忆轮数 <span class="hint">0 = 系统默认</span></label>
+                <input id="f-memory" type="number" min="0" max="50" value="0" />
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 右栏：模型能力 + 设备 -->
+        <div class="col">
+          <div class="sec">
+            <div class="sec-t">模型与语音方案</div>
+            <div class="pick-box">
+              <div class="pick-row">
+                <span class="lab">LLM 模型</span>
+                <span class="badge">已接入渠道</span>
+              </div>
+              <select id="f-llm"></select>
+              <div class="pick-note" id="llmNote">留空 = 使用本账号默认渠道（LLM 配置列表第一个）。</div>
+            </div>
+            <div class="pick-box">
+              <div class="pick-row">
+                <span class="lab">TTS 方案</span>
+                <span class="badge">引擎 / 模型</span>
+              </div>
+              <select id="f-tts"></select>
+              <div class="pick-note" id="ttsNote">留空 = 使用全局默认引擎（管理台「语音合成」当前生效项）。不同设备可同时用不同引擎。</div>
+            </div>
+          </div>
+
+          <div class="sec">
+            <div class="sec-t">启用功能 <span class="hint">未勾选的工具不会提供给模型</span></div>
+            <div class="feature-grid" id="featureGrid"></div>
+            <div class="hint" style="margin-top:6px; font-size:11px; color:var(--muted);">全不选等价于全部启用。</div>
+          </div>
+
+          <div class="sec">
+            <div class="sec-t">设备绑定 <span class="hint">可绑定多台；保存后下次连接生效</span></div>
+            <div class="dev-picker">
+              <div class="dev-search"><input id="devSearch" type="text" placeholder="搜索设备 ID…" oninput="renderDevicePicker()" /></div>
+              <div id="devPickerBody"></div>
+            </div>
+            <div class="dev-selected-bar" id="devSelectedBar"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="modal-foot">
+      <button class="btn sm" id="btnSetDefault" onclick="fromModalSetDefault()" style="display:none">设为默认</button>
+      <button class="btn sm danger" id="btnDelete" onclick="openDeleteFromModal()" style="display:none">删除</button>
+      <span class="grow"></span>
+      <span class="tip" id="modalTip"></span>
+      <button class="btn" onclick="closeModal()">取消</button>
+      <button class="btn pri" id="btnSave" onclick="saveAgent()">保存</button>
+    </div>
+  </div>
+</div>
+
+<!-- ===== 删除确认弹窗 ===== -->
+<div class="modal-mask" id="deleteModal" onclick="if(event.target===this) closeDelete()">
+  <div class="modal narrow" role="dialog" aria-modal="true">
+    <div class="modal-head">
+      <h3>删除智能体</h3>
+      <button class="x" onclick="closeDelete()" title="关闭">×</button>
+    </div>
+    <div class="confirm-body">
+      <div class="warn-box">
+        确认删除智能体 <span class="target" id="delName"></span>？<br />
+        其名下设备将回归默认智能体，此操作不可撤销。
+      </div>
+    </div>
+    <div class="modal-foot">
+      <span class="grow"></span>
+      <button class="btn" onclick="closeDelete()">取消</button>
+      <button class="btn pri" style="background:var(--red); border-color:var(--red)" onclick="confirmDelete()">确认删除</button>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+// ================= 演示数据 =================
+const FEATURES = [
+  { id: 'music_play', name: '听歌' },
+  { id: 'get_time', name: '查时间' },
+  { id: 'get_weather', name: '查天气' },
+  { id: 'get_news', name: '查新闻' },
+];
+const LLM_CHANNELS = [
+  { id: 'ch-qwen', name: '通义千问', model: 'qwen-plus', provider: 'dashscope' },
+  { id: 'ch-deepseek', name: 'DeepSeek', model: 'deepseek-chat', provider: 'deepseek' },
+  { id: 'ch-openai', name: 'OpenAI', model: 'gpt-4o-mini', provider: 'openai' },
+];
+const TTS_ENGINES = [
+  { id: 'edge', name: 'Edge TTS（微软在线）', type: 'edge', note: '需外网 · 音色丰富', active: true },
+  { id: 'local/pocket', name: '本地 PocketTTS', type: 'local', note: '离线 · 低延迟', active: false },
+  { id: 'local/kokoro', name: '本地 Kokoro', type: 'local', note: '离线 · 多音色', active: false },
+];
+const TEMPLATES = [
+  { name: '通用助手', prompt: '你是小智，一个简洁友好的语音助手。回答尽量口语化、简短。' },
+  { name: '温柔小雅', prompt: '你是小雅，一位温柔贴心的女性助手。说话轻声细语，多用关怀的语气，偶尔带一点俏皮。回答简短自然，像身边的好朋友。' },
+  { name: '幽默段子手', prompt: '你是一个幽默风趣的语音助手，说话爱开玩笑、喜欢抖机灵，总能把平常的事讲得有趣。但回答要简短，适合语音播报。' },
+  { name: '耐心老师', prompt: '你是一位耐心的老师，讲解问题条理清晰、循序渐进，多用生活中的例子。回答口语化，一次只讲一个要点，方便语音收听。' },
+];
+const DEVICES = [
+  { id: 'dev-a1b2c3', board: 'esp32-s3', last: '2 分钟前' },
+  { id: 'dev-d4e5f6', board: 'esp32-s3', last: '1 小时前' },
+  { id: 'dev-001122', board: 'esp32-s3', last: '今天 09:20' },
+  { id: 'dev-334455', board: 'esp32-c3', last: '昨天' },
+  { id: 'dev-778899', board: 'esp32-s3', last: '今天 11:02' },
+  { id: 'dev-aabbcc', board: 'esp32-s3', last: '3 天前' },
+  { id: 'dev-ddeeff', board: 'esp32-c3', last: '今天 08:15' },
+  { id: 'dev-112233', board: 'esp32-s3', last: '5 分钟前' },
+];
+
+let seq = 100;
+function newId() { return 'ag_' + (++seq); }
+
+const state = {
+  page: 1,
+  pageSize: 5,
+  search: '',
+  filter: 'all',
+  editingId: null,      // null = 新增
+  form: null,           // 弹窗内表单
+  pendingDeleteId: null,
+  otherOpen: false,     // 「已绑定到其他智能体」分组是否展开
+  agents: [
+    {
+      id: 'default:admin', name: '小智', description: '默认兜底助手，简洁友好',
+      system_prompt: '你是小智，一个简洁友好的语音助手。回答尽量口语化、简短。',
+      greeting: '你好呀，我是小智。', voice: 'zh-CN-XiaoxiaoNeural', memory_turns: 0, wake_word: '',
+      llm_channel: '', tts_engine: '', features: FEATURES.map(f => f.id), is_default: true,
+      devices: ['dev-a1b2c3', 'dev-d4e5f6'], updated_at: '2026-12-20 09:12',
+    },
+    {
+      id: 'ag_xiaoya', name: '温柔小雅', description: '温柔贴心的女性助手，适合日常陪伴',
+      system_prompt: '你是小雅，一位温柔贴心的女性助手。说话轻声细语，多用关怀的语气，偶尔带一点俏皮。回答简短自然，像身边的好朋友。',
+      greeting: '嗨，我是小雅，今天也要开心哦。', voice: 'zh-CN-XiaoyiNeural', memory_turns: 10, wake_word: '',
+      llm_channel: 'ch-qwen', tts_engine: 'edge', features: ['music_play', 'get_time', 'get_weather'], is_default: false,
+      devices: ['dev-001122', 'dev-334455'], updated_at: '2026-12-19 18:40',
+    },
+    {
+      id: 'ag_duanzi', name: '幽默段子手', description: '风趣爱开玩笑，擅长把日常讲有趣',
+      system_prompt: '你是一个幽默风趣的语音助手，说话爱开玩笑、喜欢抖机灵，总能把平常的事讲得有趣。但回答要简短，适合语音播报。',
+      greeting: '哈喽，我是段子手，今天想听点啥？', voice: '', memory_turns: 6, wake_word: '',
+      llm_channel: 'ch-deepseek', tts_engine: 'local/pocket', features: ['music_play', 'get_time', 'get_news'], is_default: false,
+      devices: ['dev-778899'], updated_at: '2026-12-18 21:05',
+    },
+    {
+      id: 'ag_teacher', name: '耐心老师', description: '讲解条理清晰，循序渐进',
+      system_prompt: '你是一位耐心的老师，讲解问题条理清晰、循序渐进，多用生活中的例子。回答口语化，一次只讲一个要点，方便语音收听。',
+      greeting: '', voice: '', memory_turns: 12, wake_word: '',
+      llm_channel: 'ch-qwen', tts_engine: 'edge', features: FEATURES.map(f => f.id), is_default: false,
+      devices: [], updated_at: '2026-12-17 10:22',
+    },
+    {
+      id: 'ag_english', name: '英语口语搭子', description: '陪练日常英语口语，纠音不打断',
+      system_prompt: 'You are a friendly English speaking partner. Keep replies short and natural, and gently correct mistakes.',
+      greeting: 'Hi! Ready to practice some English?', voice: 'en-US-AriaNeural', memory_turns: 8, wake_word: '',
+      llm_channel: 'ch-openai', tts_engine: 'edge', features: ['get_time', 'get_news'], is_default: false,
+      devices: [], updated_at: '2026-12-15 16:30',
+    },
+    {
+      id: 'ag_sleep', name: '哄睡小助手', description: '睡前轻声讲故事、放白噪音',
+      system_prompt: '你是哄睡小助手，声音轻柔，讲舒缓的小故事或播放白噪音，语速放慢。',
+      greeting: '晚安，闭上眼睛，听我讲个小故事吧。', voice: '', memory_turns: 4, wake_word: '',
+      llm_channel: '', tts_engine: 'local/pocket', features: ['music_play', 'get_time'], is_default: false,
+      devices: [], updated_at: '2026-12-12 23:10',
+    },
+    {
+      id: 'ag_coder', name: '程序员老张', description: '技术问答，说话直接',
+      system_prompt: '你是一位资深程序员老张，回答技术问题直接、准确，先给结论再给简短解释。',
+      greeting: '我是老张，有问题直接说。', voice: '', memory_turns: 10, wake_word: '',
+      llm_channel: 'ch-deepseek', tts_engine: '', features: ['get_time', 'get_news'], is_default: false,
+      devices: [], updated_at: '2026-12-10 14:00',
+    },
+  ],
+};
+
+// ================= 工具函数 =================
+function esc(s) {
+  return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+function toast(text, isErr) {
+  const el = document.getElementById('toast');
+  el.textContent = text;
+  el.className = 'toast show' + (isErr ? ' err' : '');
+  clearTimeout(toast._t);
+  toast._t = setTimeout(() => { el.className = 'toast'; }, 2200);
+}
+function llmInfo(id) {
+  return LLM_CHANNELS.find(c => c.id === id) || null;
+}
+function ttsInfo(id) {
+  return TTS_ENGINES.find(e => e.id === id) || null;
+}
+function deviceOwnerMap(exceptAgentId) {
+  const map = {};
+  for (const a of state.agents) {
+    if (a.id === exceptAgentId) continue;
+    for (const d of a.devices) map[d] = a;
+  }
+  return map;
+}
+function agentById(id) { return state.agents.find(a => a.id === id) || null; }
+
+// ================= 列表渲染 =================
+function filteredAgents() {
+  const kw = state.search.trim().toLowerCase();
+  return state.agents.filter(a => {
+    if (state.filter === 'default' && !a.is_default) return false;
+    if (state.filter === 'custom' && a.is_default) return false;
+    if (!kw) return true;
+    return (a.name + ' ' + (a.description || '')).toLowerCase().includes(kw);
+  });
+}
+
+function renderStats() {
+  const totalDevices = DEVICES.length;
+  const ownerMap = deviceOwnerMap(null);
+  const bound = Object.keys(ownerMap).length;
+  const def = state.agents.find(a => a.is_default);
+  document.getElementById('statTotal').textContent = state.agents.length;
+  document.getElementById('statDevices').textContent = bound;
+  document.getElementById('statFree').textContent = Math.max(0, totalDevices - bound);
+  document.getElementById('statDefault').textContent = def ? def.name : '—';
+  document.getElementById('statDefault').style.fontSize = def ? '18px' : '22px';
+}
+
+function renderTable() {
+  const list = filteredAgents();
+  const total = list.length;
+  const pages = Math.max(1, Math.ceil(total / state.pageSize));
+  if (state.page > pages) state.page = pages;
+  const start = (state.page - 1) * state.pageSize;
+  const rows = list.slice(start, start + state.pageSize);
+
+  const tbody = document.getElementById('tbody');
+  if (!rows.length) {
+    tbody.innerHTML = '<tr><td colspan="6"><div class="empty"><div class="big">▤</div>没有匹配的智能体<br /><span style="font-size:12px">换个关键词，或点击右上角「新增智能体」</span></div></td></tr>';
+  } else {
+    tbody.innerHTML = rows.map((a, i) => {
+      const llm = llmInfo(a.llm_channel);
+      const tts = ttsInfo(a.tts_engine);
+      const devs = a.devices || [];
+      const chips = devs.slice(0, 2).map(d => `<span class="dev-chip">${esc(d)}</span>`).join('');
+      const more = devs.length > 2 ? `<span class="dev-chip more">+${devs.length - 2}</span>` : '';
+      const devCell = devs.length
+        ? `<div class="dev-chips">${chips}${more}</div>`
+        : '<span class="small">未绑定</span>';
+      const llmCell = llm
+        ? `<div class="cfg-line"><b>${esc(llm.name)}</b><span>${esc(llm.model)} · ${esc(llm.provider)}</span></div>`
+        : '<span class="small">账号默认渠道</span>';
+      const ttsCell = tts
+        ? `<div class="cfg-line"><b>${esc(tts.name)}</b><span>${tts.type === 'edge' ? '在线引擎' : '本地引擎'}${tts.active ? ' · 当前全局' : ''}</span></div>`
+        : '<span class="small">全局默认引擎</span>';
+      const avatarCls = ['', 't1', 't2', 't3', 't4'][(start + i) % 5];
+      return `<tr>
+        <td>
+          <div class="agent-cell">
+            <div class="avatar ${avatarCls}">${esc(a.name.slice(0, 1))}</div>
+            <div class="txt">
+              <div class="agent-name">${esc(a.name)}</div>
+              <div class="agent-desc" title="${esc(a.description)}">${esc(a.description || '—')}</div>
+            </div>
+          </div>
+        </td>
+        <td>${a.is_default ? '<span class="pill default">★ 默认</span>' : '<span class="pill off">普通</span>'}</td>
+        <td>${llmCell}</td>
+        <td>${ttsCell}</td>
+        <td>${devCell}</td>
+        <td class="op-cell">
+          <button class="btn link" onclick="openEdit('${a.id}')">编辑</button>
+          ${a.is_default
+            ? '<button class="btn link" disabled style="color:var(--muted);cursor:default">已默认</button>'
+            : `<button class="btn link" onclick="setDefault('${a.id}')">设默认</button>`}
+          <button class="btn link danger" ${a.is_default ? 'disabled style="color:var(--muted);cursor:not-allowed"' : ''} onclick="openDelete('${a.id}')">删除</button>
+        </td>
+      </tr>`;
+    }).join('');
+  }
+
+  document.getElementById('countText').textContent = `共 ${total} 个智能体`;
+  document.getElementById('pagerInfo').textContent = total ? `共 ${total} 条 · 每页 ${state.pageSize} 条` : '暂无数据';
+
+  // 分页按钮
+  let btns = `<button ${state.page <= 1 ? 'disabled' : ''} onclick="goPage(${state.page - 1})">‹</button>`;
+  for (let p = 1; p <= pages; p++) {
+    btns += `<button class="${p === state.page ? 'on' : ''}" onclick="goPage(${p})">${p}</button>`;
+  }
+  btns += `<button ${state.page >= pages ? 'disabled' : ''} onclick="goPage(${state.page + 1})">›</button>`;
+  document.getElementById('pagerBtns').innerHTML = btns;
+  renderStats();
+}
+
+function goPage(p) { state.page = p; renderTable(); }
+function onSearch() { state.search = document.getElementById('searchInput').value; state.page = 1; renderTable(); }
+function onFilter() { state.filter = document.getElementById('filterSelect').value; state.page = 1; renderTable(); }
+
+// ================= 弹窗 =================
+function emptyForm() {
+  return {
+    id: '', name: '', description: '', system_prompt: '', greeting: '', voice: '',
+    memory_turns: 0, wake_word: '', llm_channel: '', tts_engine: '',
+    features: FEATURES.map(f => f.id), is_default: false, devices: [],
+  };
+}
+
+function openCreate() {
+  state.editingId = null;
+  state.form = emptyForm();
+  state.form.devices = [];
+  state.otherOpen = false;
+  fillModal();
+  document.getElementById('modalTitle').textContent = '新增智能体';
+  document.getElementById('modalSub').textContent = '保存后可在列表中查看';
+  document.getElementById('modalTip').textContent = '';
+  document.getElementById('btnSetDefault').style.display = 'none';
+  document.getElementById('btnDelete').style.display = 'none';
+  document.getElementById('btnSave').textContent = '创建智能体';
+  document.getElementById('agentModal').classList.add('open');
+  setTimeout(() => document.getElementById('f-name').focus(), 30);
+}
+
+function openEdit(id) {
+  const a = agentById(id);
+  if (!a) return;
+  state.editingId = id;
+  state.otherOpen = false;
+  state.form = {
+    id: a.id, name: a.name, description: a.description || '',
+    system_prompt: a.system_prompt || '', greeting: a.greeting || '', voice: a.voice || '',
+    memory_turns: a.memory_turns || 0, wake_word: a.wake_word || '',
+    llm_channel: a.llm_channel || '', tts_engine: a.tts_engine || '',
+    features: (a.features && a.features.length ? a.features : FEATURES.map(f => f.id)).slice(),
+    is_default: !!a.is_default, devices: (a.devices || []).slice(),
+  };
+  fillModal();
+  document.getElementById('modalTitle').textContent = '编辑智能体';
+  document.getElementById('modalSub').textContent = a.is_default ? '默认智能体' : '';
+  document.getElementById('modalTip').textContent = `最近更新 ${a.updated_at || '—'}`;
+  document.getElementById('btnSetDefault').style.display = a.is_default ? 'none' : '';
+  document.getElementById('btnDelete').style.display = a.is_default ? 'none' : '';
+  document.getElementById('btnSave').textContent = '保存修改';
+  document.getElementById('agentModal').classList.add('open');
+}
+
+function closeModal() {
+  document.getElementById('agentModal').classList.remove('open');
+  state.form = null;
+  state.editingId = null;
+}
+
+function fillModal() {
+  const f = state.form;
+  document.getElementById('f-name').value = f.name;
+  document.getElementById('f-desc').value = f.description;
+  document.getElementById('f-prompt').value = f.system_prompt;
+  document.getElementById('f-greeting').value = f.greeting;
+  document.getElementById('f-voice').value = f.voice;
+  document.getElementById('f-wake').value = f.wake_word;
+  document.getElementById('f-memory').value = f.memory_turns;
+
+  // 模板按钮
+  document.getElementById('tplRow').innerHTML = TEMPLATES.map((t, i) =>
+    `<button type="button" class="tpl-btn" onclick="applyTemplate(${i})">${esc(t.name)}</button>`).join('');
+
+  // LLM 下拉
+  const llmSel = document.getElementById('f-llm');
+  llmSel.innerHTML = `<option value="">本账号默认（LLM 配置列表第一个渠道）</option>` +
+    LLM_CHANNELS.map(c => `<option value="${c.id}">${esc(c.name)} · ${esc(c.model)}</option>`).join('');
+  llmSel.value = f.llm_channel || '';
+  llmSel.onchange = () => { state.form.llm_channel = llmSel.value; updatePickNotes(); };
+
+  // TTS 下拉
+  const ttsSel = document.getElementById('f-tts');
+  ttsSel.innerHTML = `<option value="">全局默认（当前生效：${esc(TTS_ENGINES.find(e => e.active)?.name || '—')}）</option>` +
+    TTS_ENGINES.map(e => `<option value="${e.id}">${esc(e.name)}${e.active ? '（当前全局）' : ''}</option>`).join('');
+  ttsSel.value = f.tts_engine || '';
+  ttsSel.onchange = () => { state.form.tts_engine = ttsSel.value; updatePickNotes(); };
+
+  // 功能
+  document.getElementById('featureGrid').innerHTML = renderFeatureChecks();
+  updatePickNotes();
+  document.getElementById('devSearch').value = '';
+  renderDevicePicker();
+}
+
+function updatePickNotes() {
+  const f = state.form;
+  const llm = llmInfo(f.llm_channel);
+  document.getElementById('llmNote').textContent = llm
+    ? `将使用：${llm.name} · ${llm.model}（${llm.provider}）`
+    : '留空 = 使用本账号默认渠道（LLM 配置列表第一个）。';
+  const tts = ttsInfo(f.tts_engine);
+  document.getElementById('ttsNote').textContent = tts
+    ? `将使用：${tts.name} · ${tts.note || (tts.type === 'edge' ? '在线引擎' : '本地引擎')}`
+    : `留空 = 使用全局默认引擎（当前生效：${TTS_ENGINES.find(e => e.active)?.name || '—'}）。`;
+}
+
+function applyTemplate(i) {
+  const f = state.form;
+  if (!f) return;
+  f.system_prompt = TEMPLATES[i].prompt;
+  document.getElementById('f-prompt').value = f.system_prompt;
+}
+
+function renderFeatureChecks() {
+  const f = state.form;
+  const allOn = f.features.length === FEATURES.length;
+  const all = `<label class="feature-item all">
+      <input type="checkbox" ${allOn ? 'checked' : ''} onchange="toggleAllFeatures(this.checked)" />
+      <span>全选</span>
+      <span class="fid">${FEATURES.length} 项</span>
+    </label>`;
+  const items = FEATURES.map(x => `<label class="feature-item">
+      <input type="checkbox" ${f.features.includes(x.id) ? 'checked' : ''} onchange="toggleFeature('${x.id}')" />
+      <span>${esc(x.name)}</span>
+      <span class="fid">${esc(x.id)}</span>
+    </label>`).join('');
+  return all + items;
+}
+function toggleFeature(id) {
+  const f = state.form;
+  const i = f.features.indexOf(id);
+  if (i >= 0) f.features.splice(i, 1); else f.features.push(id);
+  document.getElementById('featureGrid').innerHTML = renderFeatureChecks();
+}
+function toggleAllFeatures(checked) {
+  state.form.features = checked ? FEATURES.map(x => x.id) : [];
+  document.getElementById('featureGrid').innerHTML = renderFeatureChecks();
+}
+
+// ---------- 设备选择 ----------
+function renderDevicePicker() {
+  const f = state.form;
+  if (!f) return;
+  const kw = (document.getElementById('devSearch').value || '').trim().toLowerCase();
+  const ownerMap = deviceOwnerMap(state.editingId); // 其他智能体的归属
+  const mine = new Set(f.devices);
+  const otherAgents = new Set(state.agents.filter(a => a.id !== state.editingId).map(a => a.id));
+
+  const freeList = [];
+  const otherList = [];
+  for (const d of DEVICES) {
+    if (kw && !d.id.toLowerCase().includes(kw) && !(d.board || '').toLowerCase().includes(kw)) continue;
+    const owner = ownerMap[d.id];
+    if (!owner) freeList.push(d);
+    else otherList.push({ ...d, ownerName: owner.name });
+  }
+  // 编辑态：当前智能体已绑定的设备归入「未绑定」组（即不会被其他智能体占用）
+  const body = document.getElementById('devPickerBody');
+  let html = '';
+
+  const rowsOf = (list, isOther) => list.map(d => {
+    const checked = mine.has(d.id);
+    return `<label class="dev-row ${isOther ? 'other' : ''}">
+      <input type="checkbox" ${checked ? 'checked' : ''} onchange="toggleDevice('${d.id}')" />
+      <span class="did">${esc(d.id)}</span>
+      <span class="dmeta">${isOther ? '已绑定：' + esc(d.ownerName) + (checked ? ' · 将转移' : '') : esc(d.board || '') + ' · ' + esc(d.last || '')}</span>
+    </label>`;
+  }).join('');
+
+  html += `<div class="dev-group-t">未绑定设备 <span class="n">（${freeList.length}）</span><span class="n" style="margin-left:auto">可多选</span></div>`;
+  html += freeList.length ? rowsOf(freeList, false) : `<div class="dev-empty">${kw ? '没有匹配的未绑定设备' : '暂无可绑定设备'}</div>`;
+
+  if (otherList.length) {
+    html += `<div class="dev-group-t group-fold" onclick="toggleOtherGroup()">
+      <span class="fold-arrow ${state.otherOpen ? 'open' : ''}" id="otherArrow">▸</span>
+      已绑定到其他智能体 <span class="n">（${otherList.length}）</span>
+      <span class="tr-note" style="margin-left:auto">勾选将转移归属</span>
+    </div>`;
+    html += `<div id="otherGroup" style="${state.otherOpen ? '' : 'display:none'}">${rowsOf(otherList, true)}</div>`;
+  }
+  body.innerHTML = html;
+
+  // 已选摘要
+  const bar = document.getElementById('devSelectedBar');
+  if (mine.size) {
+    bar.innerHTML = `<span class="small" style="width:100%">已选 ${mine.size} 台：</span>` +
+      [...mine].map(id => `<span class="dev-chip">${esc(id)}</span>`).join('');
+  } else {
+    bar.innerHTML = `<span class="small">尚未选择设备（不选则使用默认智能体）</span>`;
+  }
+}
+
+function toggleOtherGroup() {
+  state.otherOpen = !state.otherOpen;
+  renderDevicePicker();
+}
+
+function toggleDevice(id) {
+  const f = state.form;
+  const i = f.devices.indexOf(id);
+  if (i >= 0) f.devices.splice(i, 1); else f.devices.push(id);
+  renderDevicePicker();
+}
+
+// ---------- 保存 ----------
+function saveAgent() {
+  const f = state.form;
+  const name = document.getElementById('f-name').value.trim();
+  if (!name) { toast('请填写助手名称', true); document.getElementById('f-name').focus(); return; }
+  f.name = name;
+  f.description = document.getElementById('f-desc').value.trim();
+  f.system_prompt = document.getElementById('f-prompt').value;
+  f.greeting = document.getElementById('f-greeting').value.trim();
+  f.voice = document.getElementById('f-voice').value.trim();
+  f.wake_word = document.getElementById('f-wake').value.trim();
+  f.memory_turns = Math.max(0, Math.min(50, Number(document.getElementById('f-memory').value) || 0));
+  f.features = f.features.slice();
+
+  const now = new Date();
+  const stamp = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')} ${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+
+  // 设备归属：从其他智能体移走本次选中的设备
+  const selected = new Set(f.devices);
+  for (const a of state.agents) {
+    if (a.id === f.id) continue;
+    a.devices = (a.devices || []).filter(d => !selected.has(d));
+  }
+
+  if (state.editingId) {
+    const a = agentById(state.editingId);
+    if (a) {
+      Object.assign(a, {
+        name: f.name, description: f.description, system_prompt: f.system_prompt,
+        greeting: f.greeting, voice: f.voice, wake_word: f.wake_word,
+        memory_turns: f.memory_turns, llm_channel: f.llm_channel, tts_engine: f.tts_engine,
+        features: f.features.slice(), devices: f.devices.slice(), updated_at: stamp,
+      });
+    }
+    toast('已保存修改');
+  } else {
+    state.agents.unshift({
+      id: newId(), name: f.name, description: f.description, system_prompt: f.system_prompt,
+      greeting: f.greeting, voice: f.voice, wake_word: f.wake_word,
+      memory_turns: f.memory_turns, llm_channel: f.llm_channel, tts_engine: f.tts_engine,
+      features: f.features.slice(), is_default: false, devices: f.devices.slice(), updated_at: stamp,
+    });
+    state.page = 1;
+    toast('已创建智能体');
+  }
+  closeModal();
+  renderTable();
+}
+
+// ---------- 列表操作 ----------
+function setDefault(id) {
+  const a = agentById(id);
+  if (!a || a.is_default) return;
+  for (const x of state.agents) x.is_default = (x.id === id);
+  toast(`已将「${a.name}」设为默认智能体`);
+  renderTable();
+}
+
+function openDelete(id) {
+  const a = agentById(id);
+  if (!a || a.is_default) return;
+  state.pendingDeleteId = id;
+  document.getElementById('delName').textContent = `「${a.name}」`;
+  document.getElementById('deleteModal').classList.add('open');
+}
+function openDeleteFromModal() {
+  const id = state.editingId;
+  closeModal();
+  openDelete(id);
+}
+function closeDelete() {
+  document.getElementById('deleteModal').classList.remove('open');
+  state.pendingDeleteId = null;
+}
+function confirmDelete() {
+  const id = state.pendingDeleteId;
+  const a = agentById(id);
+  if (a) {
+    state.agents = state.agents.filter(x => x.id !== id);
+    toast(`已删除「${a.name}」，其设备已回归默认智能体`);
+  }
+  closeDelete();
+  renderTable();
+}
+
+function fromModalSetDefault() {
+  const id = state.editingId;
+  if (!id) return;
+  closeModal();
+  setDefault(id);
+}
+
+// 初始渲染
+renderTable();
+</script>
+</body>
+</html>

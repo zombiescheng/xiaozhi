@@ -81,6 +81,13 @@ func TestCRUD(t *testing.T) {
 	if !list[0].IsDefault || list[0].ID != created.ID {
 		t.Fatalf("设置默认失败: %+v", list[0])
 	}
+	// 默认智能体禁止删除；切回原默认后即可删除。
+	if err := m.Delete(testOwner, created.ID); err == nil {
+		t.Fatal("应拒绝删除默认智能体")
+	}
+	if err := m.SetDefault(testOwner, defaultIDFor(testOwner)); err != nil {
+		t.Fatal(err)
+	}
 	if err := m.Delete(testOwner, created.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -89,7 +96,7 @@ func TestCRUD(t *testing.T) {
 		t.Fatalf("删除默认智能体后未回退默认: %+v", list)
 	}
 	if err := m.Delete(testOwner, defaultIDFor(testOwner)); err == nil {
-		t.Fatal("应拒绝删除最后一个智能体")
+		t.Fatal("应拒绝删除默认智能体")
 	}
 }
 
@@ -118,8 +125,18 @@ func TestDeviceBinding(t *testing.T) {
 		}
 	}
 	b, _ := m.Create(testOwner, Agent{Name: "导购"})
-	if err := m.Bind(testOwner, b.ID, []string{"DEV-1"}); err != nil {
+	// 已绑定到其他智能体的设备不允许直接抢占，需先解绑。
+	if err := m.Bind(testOwner, b.ID, []string{"DEV-1"}); err == nil {
+		t.Fatal("已绑定设备应拒绝直接改绑")
+	}
+	if got, _ = m.Get(testOwner, a.ID); len(got.Devices) != 2 {
+		t.Fatalf("抢占被拒后原归属不应变化: %+v", got)
+	}
+	if err := m.Unbind(testOwner, []string{"DEV-1"}); err != nil {
 		t.Fatal(err)
+	}
+	if err := m.Bind(testOwner, b.ID, []string{"DEV-1"}); err != nil {
+		t.Fatalf("解绑后应可绑定到新智能体: %v", err)
 	}
 	got, _ = m.Get(testOwner, a.ID)
 	if len(got.Devices) != 1 || got.Devices[0] != "DEV-2" {
@@ -200,5 +217,74 @@ func TestAgentCapabilityFields(t *testing.T) {
 	}
 	if len(updated.Features) != 0 || updated.LLMChannel != "" {
 		t.Fatalf("清空功能应回读为空: %+v", updated)
+	}
+}
+
+// 分页查询：每页条数、关键词/筛选、统计与设备回填。
+func TestListPage(t *testing.T) {
+	m := newTestManager(t)
+	for _, name := range []string{"小雅", "段子手", "老师", "英语搭子", "哄睡", "老张"} {
+		if _, err := m.Create(testOwner, Agent{Name: name, Description: "desc-" + name}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ownDevice(m, "DEV-P1")
+	ownDevice(m, "DEV-P2")
+	ownDevice(m, "DEV-FREE")
+	pg2, _ := m.ListPage(testOwner, ListQuery{Page: 2, PageSize: 10})
+	if pg2.Page != 1 {
+		t.Fatalf("页码越界应回落到最后一页: %+v", pg2)
+	}
+	res, err := m.ListPage(testOwner, ListQuery{Page: 1, PageSize: 5})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Total != 7 || res.Pages != 2 || len(res.Items) != 5 || !res.Items[0].IsDefault {
+		t.Fatalf("分页结果异常: total=%d pages=%d n=%d", res.Total, res.Pages, len(res.Items))
+	}
+	res2, _ := m.ListPage(testOwner, ListQuery{Page: 2, PageSize: 5})
+	if len(res2.Items) != 2 {
+		t.Fatalf("第二页条数错误: %d", len(res2.Items))
+	}
+	// 关键词 + 过滤
+	kw, _ := m.ListPage(testOwner, ListQuery{Keyword: "老张"})
+	if kw.Total != 1 || kw.Items[0].Name != "老张" {
+		t.Fatalf("关键词筛选失败: %+v", kw.Items)
+	}
+	def, _ := m.ListPage(testOwner, ListQuery{Filter: "default"})
+	if def.Total != 1 || !def.Items[0].IsDefault {
+		t.Fatalf("默认过滤失败: %+v", def.Items)
+	}
+	cus, _ := m.ListPage(testOwner, ListQuery{Filter: "custom", PageSize: 10})
+	if cus.Total != 6 {
+		t.Fatalf("非默认过滤失败: %d", cus.Total)
+	}
+	// 统计：3 台已归属设备，绑定 2 台到小雅 → 1 台空闲。
+	var xiaoya Agent
+	all, _ := m.List(testOwner)
+	for _, a := range all {
+		if a.Name == "小雅" {
+			xiaoya = a
+		}
+	}
+	if err := m.Bind(testOwner, xiaoya.ID, []string{"DEV-P1", "DEV-P2"}); err != nil {
+		t.Fatal(err)
+	}
+	after, _ := m.ListPage(testOwner, ListQuery{Page: 1, PageSize: 5})
+	if after.Summary.TotalAgents != 7 || after.Summary.AssignedDevices != 2 || after.Summary.FreeDevices != 1 {
+		t.Fatalf("统计异常: %+v", after.Summary)
+	}
+	if after.Summary.DefaultName != "小智" {
+		t.Fatalf("默认智能体统计异常: %+v", after.Summary)
+	}
+	first, _ := m.ListPage(testOwner, ListQuery{Page: 1, PageSize: 100})
+	found := false
+	for _, a := range first.Items {
+		if a.ID == xiaoya.ID && len(a.Devices) == 2 {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("列表未回填绑定设备")
 	}
 }

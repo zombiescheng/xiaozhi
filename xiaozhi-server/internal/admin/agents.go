@@ -3,6 +3,7 @@ package admin
 import (
 	"encoding/json"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/local/xiaozhi-server/internal/agent"
@@ -92,18 +93,37 @@ func (s *Server) agentOptions(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// agentsList GET /api/admin/agents —— 智能体列表（含设备数）。
+// agentsList GET /api/admin/agents —— 智能体分页列表。
+// 查询参数：page（默认 1）、page_size（默认 10，最大 100）、q（名称/描述关键词）、
+// filter（all / default / custom）。返回当前页列表、分页信息与账号维度统计。
 func (s *Server) agentsList(w http.ResponseWriter, r *http.Request) {
 	if s.agents == nil {
-		writeJSON(w, map[string]any{"agents": []any{}})
+		writeJSON(w, map[string]any{"ok": true, "agents": []any{}, "total": 0, "page": 1, "page_size": 10, "pages": 1})
 		return
 	}
-	list, err := s.agents.List(ownerForRequest(r))
+	q := r.URL.Query()
+	page, _ := strconv.Atoi(strings.TrimSpace(q.Get("page")))
+	pageSize, _ := strconv.Atoi(strings.TrimSpace(q.Get("page_size")))
+	res, err := s.agents.ListPage(ownerForRequest(r), agent.ListQuery{
+		Page:     page,
+		PageSize: pageSize,
+		Keyword:  q.Get("q"),
+		Filter:   q.Get("filter"),
+	})
 	if err != nil {
 		writeJSON(w, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
-	writeJSON(w, map[string]any{"agents": list})
+	writeJSON(w, map[string]any{
+		"ok":        true,
+		"agents":    res.Items,
+		"total":     res.Total,
+		"page":      res.Page,
+		"page_size": res.PageSize,
+		"pages":     res.Pages,
+		"summary":     res.Summary,
+		"agent_names": res.Names,
+	})
 }
 
 // agentsDetail GET /api/admin/agents/detail?id=xxx —— 单个智能体（含设备列表）。
@@ -199,7 +219,8 @@ func (s *Server) agentsSetDefault(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]any{"ok": true})
 }
 
-// agentsBind POST /api/admin/agents/bind —— 把一批设备绑定到智能体（覆盖原归属）。
+// agentsBind POST /api/admin/agents/bind —— 把一批未绑定设备绑定到智能体。
+// 已绑定到其他智能体的设备会被拒绝，需先在原智能体解绑。
 func (s *Server) agentsBind(w http.ResponseWriter, r *http.Request) {
 	if s.agents == nil {
 		writeJSON(w, map[string]any{"ok": false, "error": "智能体功能未启用"})
