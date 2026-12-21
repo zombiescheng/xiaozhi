@@ -15,10 +15,18 @@ const result = ref(null)
 const testCity = ref('')
 const testProvider = ref('')
 
-const sources = computed(() => view.value?.providers?.length ? view.value.providers : [
-  { name: 'qweather', label: '和风天气', configured: false, default: true, note: '中文现象、预警齐全，需申请 Key' },
-  { name: 'openmeteo', label: 'Open-Meteo', configured: true, default: false, note: '免密钥、开箱即用，免费层限非商用' },
-])
+// 两个源的申请 / 文档外链，点击卡片上的图标可直接打开
+const SOURCE_LINKS = {
+  qweather: { url: 'https://console.qweather.com/', tip: '打开和风天气控制台（申请 Key / 查看 API Host）' },
+  openmeteo: { url: 'https://open-meteo.com/en/docs', tip: '查看 Open-Meteo API 文档' },
+}
+const sources = computed(() => {
+  const list = view.value?.providers?.length ? view.value.providers : [
+    { name: 'qweather', label: '和风天气', configured: false, default: true, note: '中文现象、预警齐全，需申请 Key' },
+    { name: 'openmeteo', label: 'Open-Meteo', configured: true, default: false, note: '免密钥、开箱即用，免费层限非商用' },
+  ]
+  return list.map(p => ({ ...p, link: SOURCE_LINKS[p.name] || null }))
+})
 
 async function load() {
   try {
@@ -100,6 +108,8 @@ onMounted(load)
           <div class="src-body">
             <div class="src-title">
               <b>{{ p.label }}</b>
+              <a v-if="p.link" class="ext-link" :href="p.link.url" :title="p.link.tip"
+                 target="_blank" rel="noopener noreferrer" @click.stop>↗</a>
               <span class="pill" :class="p.configured ? 'on' : 'warn'">{{ p.configured ? '已就绪' : '待配置' }}</span>
               <span v-if="p.default" class="default-tag">当前默认</span>
             </div>
@@ -110,7 +120,10 @@ onMounted(load)
 
       <!-- 配置区随默认源单选切换：只显示当前默认源的配置 -->
       <template v-if="form.default_provider === 'qweather'">
-        <div class="section-label">② 和风天气配置（申请地址 console.qweather.com）</div>
+        <div class="section-label">② 和风天气配置
+          <a class="ext-link" href="https://console.qweather.com/" target="_blank" rel="noopener noreferrer"
+             title="打开和风天气控制台（申请 Key / 查看 API Host）">↗ 控制台</a>
+        </div>
         <div class="form-grid">
           <label class="field wide">
             <span>API Host <em>（控制台「设置」页，形如 abc123.qweatherapi.com；旧 devapi.qweather.com 已停用）</em></span>
@@ -124,7 +137,10 @@ onMounted(load)
             </select>
           </label>
           <label class="field" v-if="form.auth === 'key'">
-            <span>API Key <em>（留空 = 沿用已有）</em></span>
+            <span>API Key <em>（留空 = 沿用已有）</em>
+              <a class="ext-link" href="https://console.qweather.com/" target="_blank" rel="noopener noreferrer"
+                 title="前往和风控制台创建 API Key">↗ 获取 Key</a>
+            </span>
             <input v-model="form.api_key" type="password" autocomplete="off"
                    :placeholder="view?.api_key_set ? '当前：' + view.api_key + '（留空不覆盖）' : '粘贴和风 Key'" />
           </label>
@@ -151,7 +167,10 @@ onMounted(load)
       </template>
 
       <template v-else>
-        <div class="section-label">② Open-Meteo 配置（免密钥）</div>
+        <div class="section-label">② Open-Meteo 配置（免密钥）
+          <a class="ext-link" href="https://open-meteo.com/en/docs" target="_blank" rel="noopener noreferrer"
+             title="查看 Open-Meteo API 文档">↗ API 文档</a>
+        </div>
         <div class="form-grid">
           <label class="field wide">
             <span>API 地址 <em>（留空 = 官方 https://api.open-meteo.com；也可填国内反代地址）</em></span>
@@ -221,6 +240,9 @@ onMounted(load)
 .src-body { flex: 1; min-width: 0; }
 .src-title { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; font-size: 13px; }
 .src-note { margin-top: 5px; font-size: 11.5px; color: var(--muted); line-height: 1.5; }
+.ext-link { display: inline-flex; align-items: center; gap: 3px; margin-left: 6px; color: var(--brand); font-size: 11.5px; text-decoration: none; white-space: nowrap; }
+.ext-link:hover { color: #1d4ed8; text-decoration: underline; }
+.src-title .ext-link { margin-left: 0; font-size: 12px; }
 .default-tag { font-size: 10.5px; color: var(--brand); background: #e8f1ff; border-radius: 4px; padding: 2px 6px; }
 .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 13px; }
 .field { display: flex; flex-direction: column; gap: 5px; font-size: 12.5px; color: var(--muted); }
