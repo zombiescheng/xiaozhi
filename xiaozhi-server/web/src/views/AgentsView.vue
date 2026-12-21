@@ -502,7 +502,7 @@ onUnmounted(() => {
 
       <div class="ag-toolbar">
         <div class="ag-search">
-          <input v-model="keyword" type="text" placeholder="搜索助手名称或描述…" @input="onSearchInput" />
+          <input v-model="keyword" type="text" placeholder="搜索名称、描述或设备 ID…" @input="onSearchInput" />
         </div>
         <select v-model="filter" class="ag-select" @change="onFilterChange">
           <option value="all">全部智能体</option>
@@ -593,6 +593,7 @@ onUnmounted(() => {
                   <button class="ag-link" @click="openEdit(a)">编辑</button>
                   <button v-if="!a.is_default" class="ag-link" @click="setDefault(a)">设默认</button>
                   <button v-if="!a.is_default" class="ag-link danger" @click="removeAgent(a)">删除</button>
+                  <button v-else class="ag-link danger" disabled title="默认智能体不可删除，请先将其他智能体设为默认">删除</button>
                 </td>
               </tr>
             </template>
@@ -906,6 +907,8 @@ table.ag-table { width: 100%; border-collapse: collapse; font-size: 13px; }
 .ag-link:hover { background: var(--brand-soft); }
 .ag-link.danger { color: var(--err); }
 .ag-link.danger:hover { background: #fef2f2; }
+.ag-link:disabled { opacity: .4; cursor: not-allowed; }
+.ag-link:disabled:hover { background: transparent; }
 
 .ag-pager {
   display: flex; align-items: center; justify-content: space-between; gap: 12px;

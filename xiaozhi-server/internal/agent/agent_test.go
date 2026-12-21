@@ -3,6 +3,7 @@ package agent
 import (
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/local/xiaozhi-server/internal/store"
 	"github.com/local/xiaozhi-server/internal/user"
@@ -334,5 +335,60 @@ func TestBindToDefault(t *testing.T) {
 	got, err := m.Get("u_new", defaultIDFor("u_new"))
 	if err != nil || len(got.Devices) != 1 || got.Devices[0] != "DEV-N" {
 		t.Fatalf("新账号默认智能体绑定异常: %+v err=%v", got.Devices, err)
+	}
+}
+
+// 历史遗留的重复默认智能体会被降级为普通智能体（可删除），且列表支持按已绑定设备 ID 搜索。
+func TestDedupeDefaultAndSearchByDevice(t *testing.T) {
+	m := newTestManager(t)
+	now := time.Now().Format(time.RFC3339)
+	// 模拟旧版本同时留下 legacy-default 与 default:<owner> 两条默认。
+	if _, err := m.db.Exec(`INSERT INTO agents(id,owner_id,name,is_default,created_at,updated_at) VALUES('legacy-default',?,?,1,?,?)`,
+		testOwner, "小智", now, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.db.Exec("UPDATE agents SET is_default=1 WHERE id=?", defaultIDFor(testOwner)); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.EnsureDefault(testOwner); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	if err := m.db.QueryRow("SELECT COUNT(*) FROM agents WHERE owner_id=? AND is_default=1", testOwner).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("重复默认未清理: n=%d err=%v", n, err)
+	}
+	legacy, err := m.Get(testOwner, "legacy-default")
+	if err != nil || legacy.IsDefault {
+		t.Fatalf("legacy-default 应降级为非默认: %+v err=%v", legacy, err)
+	}
+	if err := m.Delete(testOwner, "legacy-default"); err != nil {
+		t.Fatalf("降级后的旧智能体应可删除: %v", err)
+	}
+
+	// 按设备 ID 搜索：命中绑定该设备的智能体，未绑定设备不命中。
+	shop, err := m.Create(testOwner, Agent{Name: "导购", Description: "门店导购"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ownDevice(m, "AA:BB:CC:DD:EE:01")
+	if err := m.Bind(testOwner, shop.ID, []string{"AA:BB:CC:DD:EE:01"}); err != nil {
+		t.Fatal(err)
+	}
+	hit, err := m.ListPage(testOwner, ListQuery{Keyword: "bb:cc:dd"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hit.Total != 1 || len(hit.Items) != 1 || hit.Items[0].ID != shop.ID {
+		t.Fatalf("按设备 ID 搜索未命中: %+v", hit.Items)
+	}
+	if miss, _ := m.ListPage(testOwner, ListQuery{Keyword: "ZZ:ZZ:ZZ"}); miss.Total != 0 {
+		t.Fatalf("无关设备 ID 不应命中: %+v", miss.Items)
+	}
+	// 设备解绑后不应再被搜索命中。
+	if err := m.Unbind(testOwner, []string{"AA:BB:CC:DD:EE:01"}); err != nil {
+		t.Fatal(err)
+	}
+	if gone, _ := m.ListPage(testOwner, ListQuery{Keyword: "AA:BB:CC:DD:EE:01"}); gone.Total != 0 {
+		t.Fatalf("解绑后设备 ID 不应命中: %+v", gone.Items)
 	}
 }

@@ -54,6 +54,13 @@ func (m *Manager) EnsureDefault(ownerID string) error {
 	if ownerID == "" {
 		ownerID = user.AdminID
 	}
+	// 清理历史遗留的重复默认（旧版本曾同时存在 default 与 default:<owner> 两条默认）。
+	// 优先保留规范 ID default:<owner>，否则保留最早创建的一条；其余降级为普通智能体（可编辑删除）。
+	if _, err := m.db.Exec(`UPDATE agents SET is_default=0 WHERE owner_id=? AND is_default=1 AND id <> COALESCE(
+		(SELECT id FROM agents WHERE owner_id=? AND is_default=1 ORDER BY (id=?) DESC, created_at ASC LIMIT 1), '')`,
+		ownerID, ownerID, defaultIDFor(ownerID)); err != nil {
+		return fmt.Errorf("清理重复默认智能体: %w", err)
+	}
 	// 账号已有默认智能体则不再创建（兼容历史上以其他 ID 创建的默认智能体，避免重复）。
 	var n int
 	if err := m.db.QueryRow("SELECT COUNT(*) FROM agents WHERE owner_id=? AND is_default=1", ownerID).Scan(&n); err != nil {
@@ -80,7 +87,7 @@ func defaultIDFor(ownerID string) string { return "default:" + ownerID }
 type ListQuery struct {
 	Page     int
 	PageSize int
-	Keyword  string // 匹配名称或描述
+	Keyword  string // 匹配名称、描述或已绑定设备 ID
 	Filter   string // all（默认）/ default（仅默认）/ custom（非默认）
 }
 
@@ -144,8 +151,10 @@ func (m *Manager) ListPage(ownerID string, q ListQuery) (ListResult, error) {
 	}
 	if kw := strings.TrimSpace(q.Keyword); kw != "" {
 		like := "%" + escapeLike(kw) + "%"
-		where = append(where, `(a.name LIKE ? ESCAPE '\' OR a.description LIKE ? ESCAPE '\')`)
-		args = append(args, like, like)
+		// 名称 / 描述 / 已绑定设备 ID（仅统计仍归属该账号且处于 bound 状态的设备）。
+		where = append(where, `(a.name LIKE ? ESCAPE '\' OR a.description LIKE ? ESCAPE '\' OR EXISTS (
+			SELECT 1 FROM agent_devices d `+boundDeviceJoin+` WHERE d.agent_id=a.id AND d.owner_id=a.owner_id AND d.device_id LIKE ? ESCAPE '\'))`)
+		args = append(args, like, like, like)
 	}
 	whereSQL := strings.Join(where, " AND ")
 
