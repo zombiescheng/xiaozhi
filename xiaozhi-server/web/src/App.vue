@@ -54,7 +54,11 @@ const devBadge = computed(() => state.devices?.length ?? 0)
 function select(key) {
   if (key === 'overview' && !isAdmin.value) key = 'agents'
   // pushState 写入 hash：刷新可保持，且支持浏览器前进/后退
-  if (location.hash !== '#/' + key) history.pushState(null, '', '#/' + key)
+  if (location.hash !== '#/' + key) {
+    history.pushState(null, '', '#/' + key)
+    // pushState 不触发 popstate/hashchange，通知页面内子路由（如智能体详情页）回到列表。
+    window.dispatchEvent(new Event('routechange'))
+  }
   current.value = key
   refresh(key)
 }

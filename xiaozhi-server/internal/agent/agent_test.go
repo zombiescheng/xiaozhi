@@ -288,3 +288,51 @@ func TestListPage(t *testing.T) {
 		t.Fatal("列表未回填绑定设备")
 	}
 }
+
+// 新绑定设备显式归属默认智能体；切换默认智能体后新设备跟随新默认。
+func TestBindToDefault(t *testing.T) {
+	m := newTestManager(t)
+	ownDevice(m, "DEV-D1")
+	if err := m.BindToDefault(testOwner, "DEV-D1"); err != nil {
+		t.Fatal(err)
+	}
+	def, _ := m.Get(testOwner, defaultIDFor(testOwner))
+	if len(def.Devices) != 1 || def.Devices[0] != "DEV-D1" {
+		t.Fatalf("设备未绑定到默认智能体: %+v", def.Devices)
+	}
+	// 切换默认智能体后，新绑定设备归属新的默认智能体。
+	custom, err := m.Create(testOwner, Agent{Name: "新默认"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.SetDefault(testOwner, custom.ID); err != nil {
+		t.Fatal(err)
+	}
+	ownDevice(m, "DEV-D2")
+	if err := m.BindToDefault(testOwner, "DEV-D2"); err != nil {
+		t.Fatal(err)
+	}
+	mapping, _ := m.DeviceAgents(testOwner)
+	if mapping["DEV-D1"] != defaultIDFor(testOwner) || mapping["DEV-D2"] != custom.ID {
+		t.Fatalf("默认智能体归属异常: %+v", mapping)
+	}
+	// 清除分配（设备删除/解绑后清理残留）。
+	if err := m.UnbindDevice("DEV-D2"); err != nil {
+		t.Fatal(err)
+	}
+	mapping, _ = m.DeviceAgents(testOwner)
+	if _, ok := mapping["DEV-D2"]; ok {
+		t.Fatalf("UnbindDevice 未清除分配: %+v", mapping)
+	}
+	// 新账号无默认智能体时自动创建并绑定。
+	if _, err := m.db.Exec(`INSERT INTO device_bindings(device_id,owner_id,status) VALUES('DEV-N','u_new','bound')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.BindToDefault("u_new", "DEV-N"); err != nil {
+		t.Fatalf("新账号绑定默认智能体失败: %v", err)
+	}
+	got, err := m.Get("u_new", defaultIDFor("u_new"))
+	if err != nil || len(got.Devices) != 1 || got.Devices[0] != "DEV-N" {
+		t.Fatalf("新账号默认智能体绑定异常: %+v err=%v", got.Devices, err)
+	}
+}

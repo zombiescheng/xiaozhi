@@ -132,7 +132,7 @@ func (s *Server) Register(mux *http.ServeMux) {
 	mux.HandleFunc("/api/admin/activation", s.activationInfo)
 	mux.HandleFunc("/api/admin/activation/bind", s.activationBind)
 	mux.HandleFunc("/api/admin/activation/unbind", s.activationUnbind)
-	mux.HandleFunc("/api/admin/activation/regenerate", s.activationRegenerate)
+	mux.HandleFunc("/api/admin/activation/delete", s.activationDelete)
 	// 智能体管理
 	mux.HandleFunc("/api/admin/agents", s.agentsList)
 	mux.HandleFunc("/api/admin/agents/detail", s.agentsDetail)

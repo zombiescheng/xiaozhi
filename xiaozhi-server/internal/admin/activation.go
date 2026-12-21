@@ -48,10 +48,15 @@ func (s *Server) activationBind(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, map[string]any{"ok": false, "error": "请求格式错误"})
 		return
 	}
-	deviceID, err := s.activation.BindByCode(strings.TrimSpace(req.Code), ownerForRequest(r))
+	owner := ownerForRequest(r)
+	deviceID, err := s.activation.BindByCode(strings.TrimSpace(req.Code), owner)
 	if err != nil {
 		writeJSON(w, map[string]any{"ok": false, "error": err.Error()})
 		return
+	}
+	// 新绑定的设备直接归属账号当前默认智能体（失败也不影响接入，连接时会回退默认智能体）。
+	if s.agents != nil {
+		_ = s.agents.BindToDefault(owner, deviceID)
 	}
 	writeJSON(w, map[string]any{"ok": true, "device_id": deviceID})
 }
@@ -69,15 +74,24 @@ func (s *Server) activationUnbind(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, map[string]any{"ok": false, "error": "请求格式错误"})
 		return
 	}
-	if err := s.activation.Unbind(strings.TrimSpace(req.DeviceID), ownerForRequest(r)); err != nil {
+	deviceID := strings.TrimSpace(req.DeviceID)
+	owner := ""
+	if !isAdminRequest(r) {
+		owner = ownerForRequest(r)
+	}
+	if err := s.activation.Unbind(deviceID, owner); err != nil {
 		writeJSON(w, map[string]any{"ok": false, "error": err.Error()})
 		return
+	}
+	if s.agents != nil {
+		_ = s.agents.UnbindDevice(deviceID)
 	}
 	writeJSON(w, map[string]any{"ok": true})
 }
 
-// activationRegenerate 强制重新生成验证码。
-func (s *Server) activationRegenerate(w http.ResponseWriter, r *http.Request) {
+// activationDelete 删除设备记录（解除绑定并清除智能体分配）。
+// 管理员可删除任意设备；普通账号只能删除自己的设备或尚未认领的待绑定设备。
+func (s *Server) activationDelete(w http.ResponseWriter, r *http.Request) {
 	if s.activation == nil {
 		writeJSON(w, map[string]any{"ok": false, "error": "设备绑定功能未启用"})
 		return
@@ -89,10 +103,17 @@ func (s *Server) activationRegenerate(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, map[string]any{"ok": false, "error": "请求格式错误"})
 		return
 	}
-	code, err := s.activation.RegenerateCode(strings.TrimSpace(req.DeviceID), ownerForRequest(r))
-	if err != nil {
+	deviceID := strings.TrimSpace(req.DeviceID)
+	owner := ""
+	if !isAdminRequest(r) {
+		owner = ownerForRequest(r)
+	}
+	if err := s.activation.Delete(deviceID, owner); err != nil {
 		writeJSON(w, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
-	writeJSON(w, map[string]any{"ok": true, "code": code})
+	if s.agents != nil {
+		_ = s.agents.UnbindDevice(deviceID)
+	}
+	writeJSON(w, map[string]any{"ok": true})
 }

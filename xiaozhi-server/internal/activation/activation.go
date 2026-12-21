@@ -253,35 +253,31 @@ func (m *Manager) Unbind(deviceID, ownerID string) error {
 	return nil
 }
 
-// RegenerateCode 强制重新生成验证码与挑战串。ownerID 非空时校验归属。
-func (m *Manager) RegenerateCode(deviceID, ownerID string) (string, error) {
+// Delete 删除设备记录（解除绑定，同时清空验证码与归属）。
+// ownerID 为空 = 管理员可删除任意设备；非空时与 List 可见范围一致：
+// 仅可删除归属该账号的设备或尚未认领的待绑定设备。
+func (m *Manager) Delete(deviceID, ownerID string) error {
+	deviceID = strings.TrimSpace(deviceID)
+	if deviceID == "" {
+		return errors.New("设备 ID 不能为空")
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	code, err := genCode()
-	if err != nil {
-		return "", err
-	}
-	challenge, err := genChallenge()
-	if err != nil {
-		return "", err
-	}
-	now := time.Now().Format(time.RFC3339)
 	var res sql.Result
+	var err error
 	if ownerID != "" {
-		res, err = m.db.Exec(`UPDATE device_bindings SET code=?, challenge=?, status=?, bound_at=NULL, updated_at=? WHERE device_id=? AND owner_id=?`,
-			code, challenge, StatusPending, now, deviceID, ownerID)
+		res, err = m.db.Exec("DELETE FROM device_bindings WHERE device_id=? AND (owner_id=? OR (owner_id='' AND status=?))",
+			deviceID, ownerID, StatusPending)
 	} else {
-		res, err = m.db.Exec(`UPDATE device_bindings SET code=?, challenge=?, status=?, bound_at=NULL, updated_at=? WHERE device_id=?`,
-			code, challenge, StatusPending, now, deviceID)
+		res, err = m.db.Exec("DELETE FROM device_bindings WHERE device_id=?", deviceID)
 	}
 	if err != nil {
-		return "", fmt.Errorf("重新生成验证码: %w", err)
+		return fmt.Errorf("删除设备: %w", err)
 	}
-	n, _ := res.RowsAffected()
-	if n == 0 {
-		return "", errors.New("设备不存在或不属于当前账号")
+	if n, _ := res.RowsAffected(); n == 0 {
+		return errors.New("设备不存在或不属于当前账号")
 	}
-	return code, nil
+	return nil
 }
 
 // List 返回设备绑定记录（待绑定在前，按最近上报时间倒序）。
@@ -312,13 +308,13 @@ func (m *Manager) List(ownerID string) ([]Device, error) {
 			&d.CreatedAt, &d.BoundAt, &d.LastSeen, &d.UA, &d.Board, &d.AppVersion, &updatedAt); err != nil {
 			return nil, fmt.Errorf("扫描设备记录: %w", err)
 		}
+		// 验证码只在设备屏幕播报，列表不再回显；待绑定设备仅标记是否过期。
 		if d.Status == StatusPending {
 			if t, e := time.Parse(time.RFC3339, updatedAt); e == nil {
 				d.CodeExpired = now.Sub(t) > codeTTL
 			}
-		} else {
-			d.Code = "" // 已绑定不暴露验证码
 		}
+		d.Code = ""
 		out = append(out, d)
 	}
 	return out, rows.Err()

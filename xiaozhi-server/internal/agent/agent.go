@@ -36,8 +36,8 @@ type Agent struct {
 	CreatedAt    string   `json:"created_at"`
 	UpdatedAt    string   `json:"updated_at"`
 
-	DeviceCount int      `json:"device_count"`        // 列表接口填充
-	Devices     []string `json:"devices,omitempty"`   // 详情接口填充
+	DeviceCount int      `json:"device_count"`      // 列表接口填充
+	Devices     []string `json:"devices,omitempty"` // 详情接口填充
 }
 
 // Manager 智能体状态机，共享统一 SQLite 连接。
@@ -54,14 +54,15 @@ func (m *Manager) EnsureDefault(ownerID string) error {
 	if ownerID == "" {
 		ownerID = user.AdminID
 	}
-	id := defaultIDFor(ownerID)
+	// 账号已有默认智能体则不再创建（兼容历史上以其他 ID 创建的默认智能体，避免重复）。
 	var n int
-	if err := m.db.QueryRow("SELECT COUNT(*) FROM agents WHERE id=?", id).Scan(&n); err != nil {
+	if err := m.db.QueryRow("SELECT COUNT(*) FROM agents WHERE owner_id=? AND is_default=1", ownerID).Scan(&n); err != nil {
 		return fmt.Errorf("查询默认智能体: %w", err)
 	}
 	if n > 0 {
 		return nil
 	}
+	id := defaultIDFor(ownerID)
 	now := time.Now().Format(time.RFC3339)
 	_, err := m.db.Exec(`INSERT INTO agents
 		(id,owner_id,name,description,system_prompt,greeting,voice,memory_turns,wake_word,llm_channel,tts_engine,features,is_default,created_at,updated_at)
@@ -483,6 +484,47 @@ func (m *Manager) Bind(ownerID, agentID string, deviceIDs []string) error {
 		}
 	}
 	return tx.Commit()
+}
+
+// BindToDefault 把设备显式绑定到账号当前的默认智能体。
+// 用于新绑定设备：设备完成验证码绑定后立即归属默认智能体（后续可在智能体管理中调整）。
+func (m *Manager) BindToDefault(ownerID, deviceID string) error {
+	deviceID = strings.TrimSpace(deviceID)
+	if deviceID == "" {
+		return errors.New("设备 ID 不能为空")
+	}
+	if ownerID == "" {
+		ownerID = user.AdminID
+	}
+	if err := m.EnsureDefault(ownerID); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var agentID string
+	if err := m.db.QueryRow("SELECT id FROM agents WHERE owner_id=? AND is_default=1 LIMIT 1", ownerID).Scan(&agentID); err != nil {
+		agentID = defaultIDFor(ownerID)
+	}
+	if _, err := m.db.Exec(`INSERT INTO agent_devices(device_id,agent_id,owner_id,bound_at) VALUES(?,?,?,?)
+		ON CONFLICT(device_id) DO UPDATE SET agent_id=excluded.agent_id,owner_id=excluded.owner_id,bound_at=excluded.bound_at`,
+		deviceID, agentID, ownerID, time.Now().Format(time.RFC3339)); err != nil {
+		return fmt.Errorf("绑定默认智能体: %w", err)
+	}
+	return nil
+}
+
+// UnbindDevice 按设备 ID 清除智能体分配（不校验 owner，供设备删除/解绑后清理残留）。
+func (m *Manager) UnbindDevice(deviceID string) error {
+	deviceID = strings.TrimSpace(deviceID)
+	if deviceID == "" {
+		return nil
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, err := m.db.Exec("DELETE FROM agent_devices WHERE device_id=?", deviceID); err != nil {
+		return fmt.Errorf("清除设备智能体分配: %w", err)
+	}
+	return nil
 }
 
 // Unbind 解绑设备（校验 owner），回归该账号默认智能体。

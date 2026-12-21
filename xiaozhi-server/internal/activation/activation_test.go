@@ -70,15 +70,52 @@ func TestListAndUnbind(t *testing.T) {
 	if list[0].Status != StatusPending || list[0].CodeExpired {
 		t.Fatalf("待绑定记录异常: %+v", list[0])
 	}
-	newCode, err := m.RegenerateCode("dev-x", "")
-	if err != nil || len(newCode) != 6 {
-		t.Fatalf("重新生成失败: code=%q err=%v", newCode, err)
+	if list[0].Code != "" {
+		t.Fatalf("列表不应回显验证码: %q", list[0].Code)
 	}
 	if err := m.Unbind("dev-x", ""); err != nil {
 		t.Fatal(err)
 	}
 	if err := m.Unbind("not-exist", ""); err == nil {
 		t.Fatal("解绑不存在的设备应报错")
+	}
+}
+
+func TestDeleteDevice(t *testing.T) {
+	m := newTestManager(t)
+	code, _, _ := m.EnsurePending(Report{DeviceID: "dev-own"})
+	if _, err := m.BindByCode(code, "owner-a"); err != nil {
+		t.Fatal(err)
+	}
+	// 其他账号不能删除已归属 owner-a 的设备。
+	if err := m.Delete("dev-own", "owner-b"); err == nil {
+		t.Fatal("其他账号不应能删除已归属设备")
+	}
+	if err := m.Delete("dev-own", "owner-a"); err != nil {
+		t.Fatal(err)
+	}
+	if m.IsBound("dev-own") {
+		t.Fatal("删除后设备不应再视为已绑定")
+	}
+	// 未认领待绑定设备：普通账号与管理员均可删除。
+	_, _, _ = m.EnsurePending(Report{DeviceID: "dev-unclaimed"})
+	if err := m.Delete("dev-unclaimed", "owner-b"); err != nil {
+		t.Fatalf("待认领设备应允许删除: %v", err)
+	}
+	// 管理员（ownerID 为空）可删除任意设备。
+	code2, _, _ := m.EnsurePending(Report{DeviceID: "dev-admin-del"})
+	if _, err := m.BindByCode(code2, "owner-c"); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Delete("dev-admin-del", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Delete("not-exist", ""); err == nil {
+		t.Fatal("删除不存在的设备应报错")
+	}
+	list, _ := m.List("")
+	if len(list) != 0 {
+		t.Fatalf("删除后列表应为空: %+v", list)
 	}
 }
 

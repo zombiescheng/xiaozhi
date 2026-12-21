@@ -17,33 +17,49 @@ const agents = ref([])
 const total = ref(0)
 const page = ref(1)
 const pages = ref(1)
-const summary = ref({ total_agents: 0, default_id: '', default_name: '', assigned_devices: 0, free_devices: 0 })
+const summary = ref({ default_id: '', default_name: '' })
 const keyword = ref('')
 const filter = ref('all')
 const loading = ref(false)
 const listErr = ref('')
 const agentNames = ref({}) // 全量智能体 id→名称（设备归属展示）
 
-// ===== 运行时可选项（智能体编辑用）=====
+// ===== 运行时可选项（详情页用）=====
 const boundDevices = ref([]) // 已绑定归属账号的设备
 const deviceMap = ref({})    // device_id -> agent_id
 const llmChannels = ref([])  // {id,name,model,provider}
 const ttsEngines = ref([])   // {id,name,type,note}
 const featureOptions = ref([]) // {id,name}
 
-// ===== 弹窗 =====
-const modalOpen = ref(false)
-const modalMode = ref('create') // create | edit
+// ===== 页面路由：列表 / 详情（新增 #/agents/new，编辑 #/agents/edit?id=xxx）=====
+function parseRoute() {
+  const h = location.hash || ''
+  if (h === '#/agents/new' || h.startsWith('#/agents/new?')) return { name: 'detail', id: '' }
+  if (h.startsWith('#/agents/edit')) {
+    const q = h.includes('?') ? h.slice(h.indexOf('?') + 1) : ''
+    const id = new URLSearchParams(q).get('id') || ''
+    if (id) return { name: 'detail', id }
+  }
+  return { name: 'list', id: '' }
+}
+const route = ref(parseRoute())
+const inDetail = computed(() => route.value.name === 'detail')
+const isNew = computed(() => inDetail.value && !route.value.id)
+
+// ===== 详情表单状态 =====
 const editingId = ref('')
 const editingIsDefault = ref(false)
-const modalLoading = ref(false)
-const modalErr = ref('')
+const detailLoading = ref(false)
+const detailErr = ref('')
 const saving = ref(false)
 const devSearch = ref('')
 const showOther = ref(false)
 const initialDevices = ref([]) // 编辑前已绑定到本智能体的设备
 const selectedDevices = ref([])
 const form = ref(emptyForm())
+
+// ===== 设备悬浮提示（Teleport 到 body，避免被表格裁剪）=====
+const devTip = ref({ show: false, name: '', devices: [], left: 0, top: 0, width: 280 })
 
 // ===== 提示 =====
 const toast = ref('')
@@ -107,9 +123,17 @@ async function loadList() {
 
 async function refreshMeta() {
   try {
-    const [act, dm] = await Promise.all([api.activation(), api.agentDeviceMap()])
+    const [act, dm, meta] = await Promise.all([
+      api.activation(),
+      api.agentDeviceMap(),
+      api.agents('page=1&page_size=1'),
+    ])
     boundDevices.value = (act.devices || []).filter((d) => d.status === 'bound')
     deviceMap.value = dm.map || {}
+    if (meta && meta.ok !== false) {
+      agentNames.value = meta.agent_names || agentNames.value
+      if (meta.summary) summary.value = meta.summary
+    }
   } catch (e) {
     // 元数据刷新失败不阻断列表
   }
@@ -124,10 +148,6 @@ async function loadOptions() {
   } catch (e) {
     // 选项加载失败时表单仍可用（留空走默认）
   }
-}
-
-async function refreshAll() {
-  await Promise.all([loadList(), refreshMeta()])
 }
 
 function goPage(p) {
@@ -164,6 +184,21 @@ function moreCount(list, n = 3) {
   return Math.max(0, (list || []).length - n)
 }
 
+function showDevTip(e, a) {
+  const list = a.devices || []
+  if (!list.length) return
+  const r = e.currentTarget.getBoundingClientRect()
+  const width = 280
+  const left = Math.max(12, Math.min(r.left, window.innerWidth - width - 12))
+  const estH = 46 + list.length * 22
+  let top = r.bottom + 8
+  if (top + estH > window.innerHeight - 8 && r.top - estH - 8 > 8) top = r.top - estH - 8
+  devTip.value = { show: true, name: a.name, devices: list, left, top, width }
+}
+function hideDevTip() {
+  if (devTip.value.show) devTip.value = { ...devTip.value, show: false }
+}
+
 // ===== 功能勾选：features 为空等价于全部 =====
 function featuresOf(a) {
   const ids = a.features || []
@@ -183,10 +218,36 @@ function toggleAllFeatures() {
 }
 function applyTemplate(t) {
   form.value.system_prompt = t.prompt
-  modalErr.value = ''
+  detailErr.value = ''
 }
 
-// ===== 弹窗打开 / 关闭 =====
+// ===== 列表 ↔ 详情 路由 =====
+function applyRoute(r) {
+  if (r.name === route.value.name && r.id === route.value.id) return
+  route.value = r
+  hideDevTip()
+  if (r.name === 'detail') {
+    enterDetail(r.id)
+  } else {
+    detailErr.value = ''
+    loadList()
+  }
+}
+function onRouteEvent() {
+  applyRoute(parseRoute())
+}
+function navigate(path) {
+  if (location.hash === path) {
+    applyRoute(parseRoute())
+    return
+  }
+  history.pushState(null, '', path)
+  applyRoute(parseRoute())
+}
+function goList() { navigate('#/agents') }
+function openCreate() { navigate('#/agents/new') }
+function openEdit(a) { navigate('#/agents/edit?id=' + encodeURIComponent(a.id)) }
+
 function fillForm(a) {
   form.value = {
     id: a.id, name: a.name, description: a.description || '',
@@ -198,40 +259,34 @@ function fillForm(a) {
   }
 }
 
-function resetModalState() {
-  modalErr.value = ''
+function resetDetailState() {
+  detailErr.value = ''
   devSearch.value = ''
   showOther.value = false
+  initialDevices.value = []
+  selectedDevices.value = []
 }
 
-function openCreate() {
-  modalMode.value = 'create'
-  editingId.value = ''
+async function enterDetail(id) {
+  resetDetailState()
+  saving.value = false
+  detailLoading.value = false
+  if (!id) {
+    editingId.value = ''
+    editingIsDefault.value = false
+    form.value = emptyForm()
+    form.value.features = featureOptions.value.map((f) => f.id)
+    loadOptions()
+    refreshMeta()
+    return
+  }
+  editingId.value = id
   editingIsDefault.value = false
-  modalLoading.value = false
-  resetModalState()
+  detailLoading.value = true
   form.value = emptyForm()
-  // 新建默认全选所有功能
-  form.value.features = featureOptions.value.map((f) => f.id)
-  initialDevices.value = []
-  selectedDevices.value = []
-  modalOpen.value = true
-}
-
-async function openEdit(a) {
-  modalMode.value = 'edit'
-  editingId.value = a.id
-  editingIsDefault.value = !!a.is_default
-  resetModalState()
-  fillForm(a)
-  initialDevices.value = []
-  selectedDevices.value = []
-  modalOpen.value = true
-  modalLoading.value = true
-  const targetId = a.id
   try {
-    const [d, act, dm] = await Promise.all([api.agentDetail(a.id), api.activation(), api.agentDeviceMap()])
-    if (!modalOpen.value || editingId.value !== targetId) return
+    const [d, act, dm] = await Promise.all([api.agentDetail(id), api.activation(), api.agentDeviceMap()])
+    if (!(route.value.name === 'detail' && route.value.id === id)) return
     if (!d.ok) throw new Error(d.error || '加载详情失败')
     const ag = d.agent
     fillForm(ag)
@@ -241,15 +296,12 @@ async function openEdit(a) {
     boundDevices.value = (act.devices || []).filter((x) => x.status === 'bound')
     deviceMap.value = dm.map || {}
   } catch (e) {
-    modalErr.value = '加载详情失败：' + e.message
+    if (route.value.name === 'detail' && route.value.id === id) {
+      detailErr.value = '加载详情失败：' + e.message
+    }
   } finally {
-    if (editingId.value === targetId) modalLoading.value = false
+    if (route.value.name === 'detail' && route.value.id === id) detailLoading.value = false
   }
-}
-
-function closeModal() {
-  if (saving.value) return
-  modalOpen.value = false
 }
 
 // ===== 设备选择（严格规则：其他智能体的设备只读，需先解绑）=====
@@ -296,10 +348,10 @@ function removeSelected(devId) {
 
 // ===== 保存 / 删除 / 设默认 =====
 async function save() {
-  if (saving.value) return
-  if (!form.value.name.trim()) { modalErr.value = '请填写助手名称'; return }
+  if (saving.value || detailLoading.value) return
+  if (!form.value.name.trim()) { detailErr.value = '请填写助手名称'; return }
   saving.value = true
-  modalErr.value = ''
+  detailErr.value = ''
   try {
     const payload = {
       name: form.value.name.trim(),
@@ -313,7 +365,7 @@ async function save() {
       tts_engine: form.value.tts_engine,
       features: form.value.features.slice(),
     }
-    if (modalMode.value === 'edit') {
+    if (editingId.value) {
       const id = editingId.value
       const r = await api.agentUpdate({ ...payload, id })
       if (!r.ok) throw new Error(r.error || '保存失败')
@@ -327,7 +379,6 @@ async function save() {
         const ru = await api.agentUnbind(removed)
         if (!ru.ok) throw new Error(ru.error || '解绑设备失败')
       }
-      modalOpen.value = false
       showToast('已保存修改')
     } else {
       const r = await api.agentCreate(payload)
@@ -338,12 +389,12 @@ async function save() {
         if (!rb.ok) throw new Error(rb.error || '绑定设备失败')
       }
       page.value = 1
-      modalOpen.value = false
       showToast('已创建智能体「' + payload.name + '」')
     }
-    await refreshAll()
+    saving.value = false
+    navigate('#/agents')
   } catch (e) {
-    modalErr.value = '保存失败：' + e.message
+    detailErr.value = '保存失败：' + e.message
   } finally {
     saving.value = false
   }
@@ -360,27 +411,26 @@ async function removeAgent(a) {
     const r = await api.agentDelete(a.id)
     if (!r.ok) throw new Error(r.error || '删除失败')
     showToast('已删除智能体「' + a.name + '」')
-    if (agents.value.length === 1 && page.value > 1) page.value -= 1
-    await refreshAll()
+    await refreshMeta()
+    await loadList()
   } catch (e) {
     showToast('删除失败：' + e.message, true)
   }
 }
 
-async function removeInModal() {
-  if (!editingId.value || saving.value) return
+async function removeInDetail() {
+  if (!editingId.value || editingIsDefault.value || saving.value) return
   if (!confirm(deleteConfirmText(form.value.name))) return
   saving.value = true
-  modalErr.value = ''
+  detailErr.value = ''
   try {
     const r = await api.agentDelete(editingId.value)
     if (!r.ok) throw new Error(r.error || '删除失败')
-    modalOpen.value = false
     showToast('已删除智能体「' + form.value.name + '」')
-    if (agents.value.length === 1 && page.value > 1) page.value -= 1
-    await refreshAll()
+    saving.value = false
+    navigate('#/agents')
   } catch (e) {
-    modalErr.value = '删除失败：' + e.message
+    detailErr.value = '删除失败：' + e.message
   } finally {
     saving.value = false
   }
@@ -392,41 +442,47 @@ async function setDefault(a) {
     const r = await api.agentSetDefault(a.id)
     if (!r.ok) throw new Error(r.error || '设置失败')
     showToast('已将「' + a.name + '」设为默认智能体')
-    await refreshAll()
+    await refreshMeta()
+    await loadList()
   } catch (e) {
     showToast('设置失败：' + e.message, true)
   }
 }
 
-async function setDefaultInModal() {
+async function setDefaultInDetail() {
   if (!editingId.value || editingIsDefault.value || saving.value) return
   saving.value = true
-  modalErr.value = ''
+  detailErr.value = ''
   try {
     const r = await api.agentSetDefault(editingId.value)
     if (!r.ok) throw new Error(r.error || '设置失败')
     editingIsDefault.value = true
     form.value.is_default = true
     showToast('已设为默认智能体')
-    await refreshAll()
+    refreshMeta()
+    loadList()
   } catch (e) {
-    modalErr.value = '设置失败：' + e.message
+    detailErr.value = '设置失败：' + e.message
   } finally {
     saving.value = false
   }
 }
 
-function onKeydown(e) {
-  if (e.key === 'Escape' && modalOpen.value) closeModal()
-}
-
 onMounted(async () => {
-  window.addEventListener('keydown', onKeydown)
+  window.addEventListener('hashchange', onRouteEvent)
+  window.addEventListener('popstate', onRouteEvent)
+  window.addEventListener('routechange', onRouteEvent)
   await Promise.all([loadOptions(), refreshMeta()])
-  await loadList()
+  if (inDetail.value) {
+    await enterDetail(route.value.id)
+  } else {
+    await loadList()
+  }
 })
 onUnmounted(() => {
-  window.removeEventListener('keydown', onKeydown)
+  window.removeEventListener('hashchange', onRouteEvent)
+  window.removeEventListener('popstate', onRouteEvent)
+  window.removeEventListener('routechange', onRouteEvent)
   clearTimeout(toastTimer)
   clearTimeout(searchTimer)
 })
@@ -434,132 +490,146 @@ onUnmounted(() => {
 
 <template>
   <div class="agents-page">
-    <div class="ag-top">
-      <div class="ag-top-txt">
-        <h1>智能体管理 <span class="ag-tag">角色配置</span></h1>
-        <p>每个智能体拥有独立人设、LLM、TTS 方案与功能集，并可绑定多台设备；未分配设备的连接时使用默认智能体。</p>
+    <!-- ===================== 列表页 ===================== -->
+    <template v-if="!inDetail">
+      <div class="ag-top">
+        <div class="ag-top-txt">
+          <h1>智能体管理 <span class="ag-tag">角色配置</span></h1>
+          <p>每个智能体拥有独立人设、LLM、TTS 方案与功能集，并可绑定多台设备；未分配设备的连接时使用默认智能体。</p>
+        </div>
+        <button class="ag-btn ag-pri" @click="openCreate">＋ 新增智能体</button>
       </div>
-      <button class="ag-btn ag-pri" @click="openCreate">＋ 新增智能体</button>
-    </div>
 
-    <div class="ag-stats">
-      <div class="ag-stat"><div class="ag-num">{{ summary.total_agents }}</div><div class="ag-lbl">智能体</div></div>
-      <div class="ag-stat"><div class="ag-num brand">{{ summary.assigned_devices }}</div><div class="ag-lbl">已绑定设备</div></div>
-      <div class="ag-stat"><div class="ag-num teal">{{ summary.free_devices }}</div><div class="ag-lbl">未绑定设备（可分配）</div></div>
-      <div class="ag-stat"><div class="ag-num def">{{ defaultAgentName() }}</div><div class="ag-lbl">默认智能体</div></div>
-    </div>
-
-    <div class="ag-toolbar">
-      <div class="ag-search">
-        <input v-model="keyword" type="text" placeholder="搜索助手名称或描述…" @input="onSearchInput" />
+      <div class="ag-toolbar">
+        <div class="ag-search">
+          <input v-model="keyword" type="text" placeholder="搜索助手名称或描述…" @input="onSearchInput" />
+        </div>
+        <select v-model="filter" class="ag-select" @change="onFilterChange">
+          <option value="all">全部智能体</option>
+          <option value="default">仅默认</option>
+          <option value="custom">非默认</option>
+        </select>
+        <span class="ag-grow"></span>
+        <span class="ag-count">共 {{ total }} 个智能体 · 每页 {{ PAGE_SIZE }} 条</span>
       </div>
-      <select v-model="filter" class="ag-select" @change="onFilterChange">
-        <option value="all">全部智能体</option>
-        <option value="default">仅默认</option>
-        <option value="custom">非默认</option>
-      </select>
-      <span class="ag-grow"></span>
-      <span class="ag-count">共 {{ total }} 个智能体 · 每页 {{ PAGE_SIZE }} 条</span>
-    </div>
 
-    <div class="ag-card ag-table-card">
-      <table class="ag-table">
-        <thead>
-          <tr>
-            <th style="width: 29%">助手</th>
-            <th style="width: 9%">状态</th>
-            <th style="width: 17%">LLM 模型</th>
-            <th style="width: 14%">TTS 方案</th>
-            <th style="width: 16%">绑定设备</th>
-            <th style="width: 15%">操作</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr v-if="listErr">
-            <td colspan="6"><div class="ag-empty"><div class="big">!</div>{{ listErr }}<br /><span class="small">请稍后重试或刷新页面</span></div></td>
-          </tr>
-          <tr v-else-if="!loading && !agents.length">
-            <td colspan="6">
-              <div class="ag-empty">
-                <div class="big">◌</div>
-                <template v-if="keyword.trim() || filter !== 'all'">没有符合条件的智能体<br /><span class="small">试试清空搜索词或切换筛选条件</span></template>
-                <template v-else>还没有智能体<br /><span class="small">点击右上角「新增智能体」创建一个</span></template>
-              </div>
-            </td>
-          </tr>
-          <template v-else>
-            <tr v-for="a in agents" :key="a.id" :class="{ dim: loading }">
-              <td>
-                <div class="ag-agent-cell">
-                  <div class="ag-avatar" :class="avatarTone(a.name)">{{ avatarChar(a.name) }}</div>
-                  <div class="ag-agent-txt">
-                    <div class="ag-agent-name">
-                      {{ a.name }}
-                      <span v-if="a.is_default" class="ag-pill default">默认</span>
-                    </div>
-                    <div class="ag-agent-desc">{{ a.description || '暂无描述' }}</div>
-                  </div>
+      <div class="ag-card ag-table-card">
+        <table class="ag-table">
+          <thead>
+            <tr>
+              <th style="width: 29%">助手</th>
+              <th style="width: 9%">状态</th>
+              <th style="width: 17%">LLM 模型</th>
+              <th style="width: 14%">TTS 方案</th>
+              <th style="width: 16%">绑定设备</th>
+              <th style="width: 15%">操作</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-if="listErr">
+              <td colspan="6"><div class="ag-empty"><div class="big">!</div>{{ listErr }}<br /><span class="small">请稍后重试或刷新页面</span></div></td>
+            </tr>
+            <tr v-else-if="!loading && !agents.length">
+              <td colspan="6">
+                <div class="ag-empty">
+                  <div class="big">◌</div>
+                  <template v-if="keyword.trim() || filter !== 'all'">没有符合条件的智能体<br /><span class="small">试试清空搜索词或切换筛选条件</span></template>
+                  <template v-else>还没有智能体<br /><span class="small">点击右上角「新增智能体」创建一个</span></template>
                 </div>
-              </td>
-              <td><span class="ag-pill on">● 启用</span></td>
-              <td>
-                <template v-if="a.llm_channel && llmOf(a)">
-                  <div class="ag-cfg"><b>{{ llmOf(a).name }}</b><span>{{ llmOf(a).model }}</span></div>
-                </template>
-                <template v-else-if="a.llm_channel">
-                  <div class="ag-cfg"><b>{{ a.llm_channel }}</b><span>渠道已不存在</span></div>
-                </template>
-                <template v-else>
-                  <div class="ag-cfg"><b class="dim">本账号默认</b><span>第一个渠道</span></div>
-                </template>
-              </td>
-              <td>
-                <template v-if="a.tts_engine && ttsOf(a)">
-                  <div class="ag-cfg"><b>{{ ttsOf(a).name || ttsOf(a).id }}</b><span>{{ ttsOf(a).note || ttsOf(a).type || '' }}</span></div>
-                </template>
-                <template v-else-if="a.tts_engine">
-                  <div class="ag-cfg"><b>{{ a.tts_engine }}</b><span>引擎已不存在</span></div>
-                </template>
-                <template v-else>
-                  <div class="ag-cfg"><b class="dim">全局默认</b><span>语音合成当前引擎</span></div>
-                </template>
-              </td>
-              <td>
-                <div v-if="a.devices && a.devices.length" class="ag-dev-chips">
-                  <span v-for="d in firstDevices(a.devices)" :key="d" class="ag-dev-chip">{{ d }}</span>
-                  <span v-if="moreCount(a.devices)" class="ag-dev-chip more">+{{ moreCount(a.devices) }}</span>
-                </div>
-                <span v-else class="dim small">未绑定</span>
-              </td>
-              <td class="ag-op-cell">
-                <button class="ag-link" @click="openEdit(a)">编辑</button>
-                <button v-if="!a.is_default" class="ag-link" @click="setDefault(a)">设默认</button>
-                <button v-if="!a.is_default" class="ag-link danger" @click="removeAgent(a)">删除</button>
               </td>
             </tr>
-          </template>
-        </tbody>
-      </table>
-      <div class="ag-pager">
-        <span>第 {{ total === 0 ? 0 : (page - 1) * PAGE_SIZE + 1 }}–{{ Math.min(page * PAGE_SIZE, total) }} 条，共 {{ total }} 条 · 第 {{ page }} / {{ pages }} 页</span>
-        <div class="ag-pages">
-          <button :disabled="page <= 1" @click="goPage(page - 1)">‹ 上一页</button>
-          <button v-for="i in pages" :key="i" :class="{ on: i === page }" @click="goPage(i)">{{ i }}</button>
-          <button :disabled="page >= pages" @click="goPage(page + 1)">下一页 ›</button>
+            <template v-else>
+              <tr v-for="a in agents" :key="a.id" :class="{ dim: loading }">
+                <td>
+                  <div class="ag-agent-cell">
+                    <div class="ag-avatar" :class="avatarTone(a.name)">{{ avatarChar(a.name) }}</div>
+                    <div class="ag-agent-txt">
+                      <div class="ag-agent-name">
+                        {{ a.name }}
+                        <span v-if="a.is_default" class="ag-pill default">默认</span>
+                      </div>
+                      <div class="ag-agent-desc">{{ a.description || '暂无描述' }}</div>
+                    </div>
+                  </div>
+                </td>
+                <td><span class="ag-pill on">● 启用</span></td>
+                <td>
+                  <template v-if="a.llm_channel && llmOf(a)">
+                    <div class="ag-cfg"><b>{{ llmOf(a).name }}</b><span>{{ llmOf(a).model }}</span></div>
+                  </template>
+                  <template v-else-if="a.llm_channel">
+                    <div class="ag-cfg"><b>{{ a.llm_channel }}</b><span>渠道已不存在</span></div>
+                  </template>
+                  <template v-else>
+                    <div class="ag-cfg"><b class="dim">本账号默认</b><span>第一个渠道</span></div>
+                  </template>
+                </td>
+                <td>
+                  <template v-if="a.tts_engine && ttsOf(a)">
+                    <div class="ag-cfg"><b>{{ ttsOf(a).name || ttsOf(a).id }}</b><span>{{ ttsOf(a).note || ttsOf(a).type || '' }}</span></div>
+                  </template>
+                  <template v-else-if="a.tts_engine">
+                    <div class="ag-cfg"><b>{{ a.tts_engine }}</b><span>引擎已不存在</span></div>
+                  </template>
+                  <template v-else>
+                    <div class="ag-cfg"><b class="dim">全局默认</b><span>语音合成当前引擎</span></div>
+                  </template>
+                </td>
+                <td>
+                  <div
+                    v-if="a.devices && a.devices.length"
+                    class="ag-dev-wrap"
+                    @mouseenter="showDevTip($event, a)"
+                    @mouseleave="hideDevTip"
+                  >
+                    <div class="ag-dev-chips">
+                      <span v-for="d in firstDevices(a.devices)" :key="d" class="ag-dev-chip">{{ d }}</span>
+                      <span v-if="moreCount(a.devices)" class="ag-dev-chip more">+{{ moreCount(a.devices) }}</span>
+                    </div>
+                  </div>
+                  <span v-else class="dim small">未绑定</span>
+                </td>
+                <td class="ag-op-cell">
+                  <button class="ag-link" @click="openEdit(a)">编辑</button>
+                  <button v-if="!a.is_default" class="ag-link" @click="setDefault(a)">设默认</button>
+                  <button v-if="!a.is_default" class="ag-link danger" @click="removeAgent(a)">删除</button>
+                </td>
+              </tr>
+            </template>
+          </tbody>
+        </table>
+        <div class="ag-pager">
+          <span>第 {{ total === 0 ? 0 : (page - 1) * PAGE_SIZE + 1 }}–{{ Math.min(page * PAGE_SIZE, total) }} 条，共 {{ total }} 条 · 第 {{ page }} / {{ pages }} 页</span>
+          <div class="ag-pages">
+            <button :disabled="page <= 1" @click="goPage(page - 1)">‹ 上一页</button>
+            <button v-for="i in pages" :key="i" :class="{ on: i === page }" @click="goPage(i)">{{ i }}</button>
+            <button :disabled="page >= pages" @click="goPage(page + 1)">下一页 ›</button>
+          </div>
         </div>
       </div>
-    </div>
+    </template>
 
-    <!-- ===== 新增 / 编辑弹窗 ===== -->
-    <div v-if="modalOpen" class="ag-mask" @click.self="closeModal">
-      <div class="ag-modal" role="dialog" aria-modal="true">
-        <div class="ag-modal-head">
-          <h3>{{ modalMode === 'edit' ? '编辑智能体' : '新增智能体' }}</h3>
-          <span class="sub">{{ modalMode === 'edit' ? (form.is_default ? '默认智能体' : form.name) : '创建后可继续调整绑定与方案' }}</span>
-          <button class="x" title="关闭" @click="closeModal">×</button>
+    <!-- ===================== 详情页（新增 / 编辑） ===================== -->
+    <template v-else>
+      <div class="ag-detail-top">
+        <button class="ag-back" type="button" @click="goList">← 返回列表</button>
+        <div class="ag-detail-title">
+          <h1>{{ isNew ? '新增智能体' : '编辑智能体' }}</h1>
+          <span v-if="!isNew && editingIsDefault" class="ag-pill default">默认</span>
+          <span class="sub">
+            {{ isNew ? '填写人设、绑定设备并选择模型与语音方案' : (editingIsDefault ? '默认智能体不可删除，可将其他智能体设为默认后再删除' : (form.name || '')) }}
+          </span>
         </div>
-        <div class="ag-modal-body">
-          <div v-if="modalErr" class="ag-modal-err">{{ modalErr }}</div>
+      </div>
+
+      <div v-if="detailErr" class="ag-detail-err">{{ detailErr }}</div>
+
+      <div v-if="detailLoading" class="ag-card ag-detail-card">
+        <div class="ag-empty"><div class="big">◌</div>正在加载智能体详情…</div>
+      </div>
+
+      <div v-else class="ag-card ag-detail-card">
+        <div class="ag-detail-body">
           <div class="ag-form-grid2">
             <!-- 左栏：人设与语音 -->
             <div class="col">
@@ -623,40 +693,37 @@ onUnmounted(() => {
                   <div class="dev-search">
                     <input v-model="devSearch" type="text" placeholder="搜索设备 ID / 板型 / 固件…" />
                   </div>
-                  <div v-if="modalLoading" class="dev-empty">加载设备中…</div>
-                  <template v-else>
-                    <div class="dev-group-t">
-                      可绑定设备 <span class="n">{{ selectableDevices.length }}</span>
-                      <span class="hint" style="font-weight: 400">未绑定，或已绑定到当前智能体</span>
+                  <div class="dev-group-t">
+                    可绑定设备 <span class="n">{{ selectableDevices.length }}</span>
+                    <span class="hint" style="font-weight: 400">未绑定，或已绑定到当前智能体</span>
+                  </div>
+                  <div class="dev-list-scroll">
+                    <label v-for="d in selectableDevices" :key="d.device_id" class="dev-row">
+                      <input type="checkbox" :checked="isSelected(d.device_id)" @change="toggleDevice(d.device_id)" />
+                      <span class="did">{{ d.device_id }}</span>
+                      <span class="dmeta">
+                        <template v-if="isCurrentBound(d.device_id)">当前已绑定 · </template>{{ deviceMeta(d) }}
+                      </span>
+                    </label>
+                    <div v-if="!selectableDevices.length" class="dev-empty">
+                      {{ boundDevices.length ? '没有可绑定的未绑定设备' : '暂无已归属账号的设备，请先到「设备管理」完成验证码绑定' }}
                     </div>
-                    <div class="dev-list-scroll">
-                      <label v-for="d in selectableDevices" :key="d.device_id" class="dev-row">
-                        <input type="checkbox" :checked="isSelected(d.device_id)" @change="toggleDevice(d.device_id)" />
+                  </div>
+                  <template v-if="otherDevices.length">
+                    <div class="dev-group-t group-fold" @click="showOther = !showOther">
+                      <span class="fold-arrow" :class="{ open: showOther }">▶</span>
+                      已绑定到其他智能体 <span class="n">{{ otherDevices.length }}</span>
+                      <span class="hint" style="font-weight: 400">需先在原智能体解绑</span>
+                    </div>
+                    <div v-if="showOther" class="dev-list-scroll">
+                      <label v-for="d in otherDevices" :key="d.device_id" class="dev-row other" title="需先到原智能体解绑后才能分配">
+                        <input type="checkbox" disabled />
                         <span class="did">{{ d.device_id }}</span>
                         <span class="dmeta">
-                          <template v-if="isCurrentBound(d.device_id)">当前已绑定 · </template>{{ deviceMeta(d) }}
+                          <span class="tr-note">已绑定：{{ boundAgentName(deviceMap[d.device_id]) }} · 需先解绑</span>
                         </span>
                       </label>
-                      <div v-if="!selectableDevices.length" class="dev-empty">
-                        {{ boundDevices.length ? '没有可绑定的未绑定设备' : '暂无已归属账号的设备，请先到「设备管理」完成验证码绑定' }}
-                      </div>
                     </div>
-                    <template v-if="otherDevices.length">
-                      <div class="dev-group-t group-fold" @click="showOther = !showOther">
-                        <span class="fold-arrow" :class="{ open: showOther }">▶</span>
-                        已绑定到其他智能体 <span class="n">{{ otherDevices.length }}</span>
-                        <span class="hint" style="font-weight: 400">需先在原智能体解绑</span>
-                      </div>
-                      <div v-if="showOther" class="dev-list-scroll">
-                        <label v-for="d in otherDevices" :key="d.device_id" class="dev-row other" title="需先到原智能体解绑后才能分配">
-                          <input type="checkbox" disabled />
-                          <span class="did">{{ d.device_id }}</span>
-                          <span class="dmeta">
-                            <span class="tr-note">已绑定：{{ boundAgentName(deviceMap[d.device_id]) }} · 需先解绑</span>
-                          </span>
-                        </label>
-                      </div>
-                    </template>
                   </template>
                 </div>
                 <div v-if="selectedDevices.length" class="dev-selected-bar">
@@ -716,20 +783,32 @@ onUnmounted(() => {
             </div>
           </div>
         </div>
-        <div class="ag-modal-foot">
-          <template v-if="modalMode === 'edit'">
-            <button class="ag-btn sm" type="button" :disabled="editingIsDefault || saving || modalLoading" @click="setDefaultInModal">设为默认</button>
-            <button class="ag-btn sm danger" type="button" :disabled="editingIsDefault || saving" :title="editingIsDefault ? '默认智能体不可删除' : ''" @click="removeInModal">删除</button>
+        <div class="ag-detail-foot">
+          <template v-if="!isNew">
+            <button class="ag-btn sm" type="button" :disabled="editingIsDefault || saving" @click="setDefaultInDetail">设为默认</button>
+            <button class="ag-btn sm danger" type="button" :disabled="editingIsDefault || saving" :title="editingIsDefault ? '默认智能体不可删除' : ''" @click="removeInDetail">删除</button>
           </template>
           <span class="grow"></span>
-          <span class="tip">{{ modalMode === 'edit' && editingIsDefault ? '默认智能体不可删除' : '修改后点击保存生效' }}</span>
-          <button class="ag-btn" type="button" @click="closeModal">取消</button>
-          <button class="ag-btn ag-pri" type="button" :disabled="saving || modalLoading" @click="save">
-            {{ saving ? '保存中…' : (modalMode === 'edit' ? '保存修改' : '创建智能体') }}
+          <span class="tip">{{ !isNew && editingIsDefault ? '默认智能体不可删除' : (isNew ? '保存后立即生效' : '修改后点击保存生效') }}</span>
+          <button class="ag-btn" type="button" @click="goList">取消</button>
+          <button class="ag-btn ag-pri" type="button" :disabled="saving || detailLoading" @click="save">
+            {{ saving ? '保存中…' : (isNew ? '创建智能体' : '保存修改') }}
           </button>
         </div>
       </div>
-    </div>
+    </template>
+
+    <!-- 设备悬浮提示：显示全部已绑定设备 -->
+    <Teleport to="body">
+      <div
+        v-if="devTip.show"
+        class="ag-devtip"
+        :style="{ left: devTip.left + 'px', top: devTip.top + 'px', width: devTip.width + 'px' }"
+      >
+        <div class="ag-devtip-h">{{ devTip.name }} · 已绑定 {{ devTip.devices.length }} 台设备</div>
+        <div v-for="d in devTip.devices" :key="d" class="ag-devtip-row">{{ d }}</div>
+      </div>
+    </Teleport>
 
     <div v-if="toast" class="ag-toast" :class="{ err: toastErr }">{{ toast }}</div>
   </div>
@@ -741,18 +820,9 @@ onUnmounted(() => {
 /* 顶部 */
 .ag-top { display: flex; align-items: flex-start; gap: 16px; margin-bottom: 16px; }
 .ag-top-txt { flex: 1; min-width: 0; }
-.ag-top h1 { font-size: 19px; font-weight: 650; margin: 0; display: flex; align-items: center; gap: 9px; }
+.ag-top h1, .ag-detail-title h1 { font-size: 19px; font-weight: 650; margin: 0; display: flex; align-items: center; gap: 9px; }
 .ag-top p { color: var(--muted); font-size: 13px; margin: 5px 0 0; }
 .ag-tag { font-size: 10.5px; padding: 2px 8px; border-radius: 10px; background: var(--brand-soft); color: var(--brand); font-weight: 500; }
-
-/* 统计 */
-.ag-stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-bottom: 16px; }
-.ag-stat { background: #fff; border: 1px solid var(--line); border-radius: 10px; padding: 13px 16px; }
-.ag-num { font-size: 22px; font-weight: 650; line-height: 1.2; color: var(--ink); }
-.ag-num.brand { color: var(--brand); }
-.ag-num.teal { color: var(--up); }
-.ag-num.def { font-size: 18px; line-height: 1.45; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ag-lbl { color: var(--muted); font-size: 12px; margin-top: 2px; }
 
 /* 工具栏 */
 .ag-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 12px; }
@@ -791,7 +861,6 @@ table.ag-table { width: 100%; border-collapse: collapse; font-size: 13px; }
 .ag-table th {
   text-align: left; padding: 11px 14px; border-bottom: 1px solid var(--line);
   color: var(--muted); font-weight: 500; font-size: 12px; background: #fafbfc; white-space: nowrap;
-  text-transform: none; letter-spacing: 0;
 }
 .ag-table td { padding: 12px 14px; border-bottom: 1px solid #f1f3f7; vertical-align: middle; }
 .ag-table tbody tr:last-child td { border-bottom: 0; }
@@ -824,6 +893,7 @@ table.ag-table { width: 100%; border-collapse: collapse; font-size: 13px; }
 .ag-cfg b { font-weight: 550; font-size: 12.5px; }
 .ag-cfg span { font-size: 11.5px; color: var(--muted); }
 
+.ag-dev-wrap { display: inline-block; max-width: 100%; }
 .ag-dev-chips { display: flex; flex-wrap: wrap; gap: 5px; max-width: 230px; }
 .ag-dev-chip {
   font-family: "SF Mono", Consolas, monospace; font-size: 10.5px; padding: 2px 6px;
@@ -850,33 +920,40 @@ table.ag-table { width: 100%; border-collapse: collapse; font-size: 13px; }
 .ag-pages button.on { background: var(--brand); border-color: var(--brand); color: #fff; font-weight: 600; }
 .ag-pages button:disabled { opacity: .4; cursor: not-allowed; }
 
-/* 弹窗 */
-.ag-mask {
-  position: fixed; inset: 0; background: rgba(15, 23, 42, .45); z-index: 60;
-  display: flex; align-items: flex-start; justify-content: center; padding: 4vh 16px; overflow-y: auto;
+/* 设备悬浮提示 */
+.ag-devtip {
+  position: fixed; z-index: 120; background: #111827; color: #f9fafb;
+  border-radius: 8px; padding: 8px 10px; box-shadow: 0 12px 32px rgba(15, 23, 42, .28);
+  font-size: 11.5px; pointer-events: none;
 }
-.ag-modal {
-  width: 960px; max-width: 100%; background: #fff; border-radius: 14px; box-shadow: 0 22px 60px rgba(15, 23, 42, .28);
-  display: flex; flex-direction: column; max-height: 92vh; animation: agpop .16s ease-out;
+.ag-devtip-h { font-weight: 600; margin-bottom: 4px; color: #e5e7eb; }
+.ag-devtip-row {
+  font-family: "SF Mono", Consolas, monospace; line-height: 1.7; color: #fff;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
-@keyframes agpop { from { transform: translateY(8px); opacity: .6; } to { transform: none; opacity: 1; } }
-.ag-modal-head { display: flex; align-items: center; gap: 10px; padding: 15px 20px; border-bottom: 1px solid var(--line); flex-shrink: 0; }
-.ag-modal-head h3 { font-size: 15.5px; font-weight: 650; margin: 0; }
-.ag-modal-head .sub { font-size: 12px; color: var(--muted); margin-left: 2px; }
-.ag-modal-head .x { margin-left: auto; border: 0; background: transparent; font-size: 18px; color: var(--muted); cursor: pointer; width: 30px; height: 30px; border-radius: 7px; }
-.ag-modal-head .x:hover { background: #f3f4f6; color: var(--ink); }
-.ag-modal-body { padding: 18px 20px; overflow-y: auto; }
-.ag-modal-err { background: #fef2f2; border: 1px solid #fecaca; color: #b91c1c; border-radius: 8px; padding: 8px 11px; font-size: 12.5px; margin-bottom: 12px; }
-.ag-modal-foot {
-  display: flex; align-items: center; gap: 8px; padding: 12px 20px;
-  border-top: 1px solid var(--line); background: #fafbfc; border-radius: 0 0 14px 14px; flex-shrink: 0;
-}
-.ag-modal-foot .grow { flex: 1; }
-.ag-modal-foot .tip { font-size: 11.5px; color: var(--muted); }
 
-.ag-form-grid2 { display: grid; grid-template-columns: 1.12fr .88fr; gap: 22px; align-items: start; }
+/* 详情页 */
+.ag-detail-top { display: flex; align-items: center; gap: 14px; margin-bottom: 14px; flex-wrap: wrap; }
+.ag-back {
+  border: 1px solid var(--line); background: #fff; color: var(--ink); padding: 7px 12px;
+  border-radius: 8px; cursor: pointer; font-size: 12.5px; font-family: inherit; transition: .15s;
+}
+.ag-back:hover { border-color: #93c5fd; color: var(--brand); }
+.ag-detail-title { flex: 1; min-width: 0; display: flex; align-items: center; gap: 9px; flex-wrap: wrap; }
+.ag-detail-title .sub { font-size: 12px; color: var(--muted); }
+.ag-detail-err { background: #fef2f2; border: 1px solid #fecaca; color: #b91c1c; border-radius: 8px; padding: 9px 12px; font-size: 12.5px; margin-bottom: 12px; }
+.ag-detail-card { overflow: hidden; }
+.ag-detail-body { padding: 20px 22px; }
+.ag-detail-foot {
+  display: flex; align-items: center; gap: 8px; padding: 12px 20px;
+  border-top: 1px solid var(--line); background: #fafbfc;
+}
+.ag-detail-foot .grow { flex: 1; }
+.ag-detail-foot .tip { font-size: 11.5px; color: var(--muted); }
+
+.ag-form-grid2 { display: grid; grid-template-columns: 1.12fr .88fr; gap: 26px; align-items: start; }
 .ag-form-grid2 .col { min-width: 0; }
-.sec { margin-bottom: 16px; }
+.sec { margin-bottom: 18px; }
 .sec:last-child { margin-bottom: 0; }
 .sec-t { font-size: 11.5px; font-weight: 650; color: var(--muted); letter-spacing: .3px; margin-bottom: 8px; display: flex; align-items: center; gap: 6px; }
 .sec-t .hint { font-weight: 400; color: #9ca3af; font-size: 11px; letter-spacing: 0; }
@@ -958,7 +1035,6 @@ table.ag-table { width: 100%; border-collapse: collapse; font-size: 13px; }
 .ag-toast.err { background: #b91c1c; }
 
 @media (max-width: 1080px) {
-  .ag-stats { grid-template-columns: repeat(2, 1fr); }
   .ag-form-grid2 { grid-template-columns: 1fr; }
 }
 @media (max-width: 760px) {

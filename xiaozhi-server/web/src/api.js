@@ -83,7 +83,7 @@ export const api = {
   activation: () => get('/api/admin/activation'),
   activationBind: (code) => post('/api/admin/activation/bind', { code }),
   activationUnbind: (deviceId) => post('/api/admin/activation/unbind', { device_id: deviceId }),
-  activationRegenerate: (deviceId) => post('/api/admin/activation/regenerate', { device_id: deviceId }),
+  activationDelete: (deviceId) => post('/api/admin/activation/delete', { device_id: deviceId }),
   // 智能体管理
   agents: (params) => get('/api/admin/agents' + (params ? '?' + params : '')),
   agentDetail: (id) => get('/api/admin/agents/detail?id=' + encodeURIComponent(id)),
