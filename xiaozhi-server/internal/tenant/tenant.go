@@ -117,7 +117,8 @@ func (r *Runtime) WeatherConfig(ownerID string) weather.Config {
 		}
 	}
 	return weather.Config{
-		Provider: r.baseCFG.Weather.Provider, APIHost: r.baseCFG.Weather.APIHost,
+		Provider: r.baseCFG.Weather.Provider, DefaultProvider: r.baseCFG.Weather.DefaultProvider,
+		OpenMeteoAPIHost: r.baseCFG.Weather.OpenMeteoAPIHost, APIHost: r.baseCFG.Weather.APIHost,
 		APIKey: r.baseCFG.Weather.APIKey, APIKeyEnv: r.baseCFG.Weather.APIKeyEnv,
 		Auth: r.baseCFG.Weather.Auth, KeyID: r.baseCFG.Weather.KeyID,
 		DeveloperID: r.baseCFG.Weather.DeveloperID, ProjectID: r.baseCFG.Weather.ProjectID,

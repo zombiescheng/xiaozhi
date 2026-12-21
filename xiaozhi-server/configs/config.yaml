@@ -81,9 +81,11 @@ music:
   cache_ttl_min: 30        # 播放直链缓存有效期
 
 weather:
-  # M4 天气（可插拔）。当前实现 qweather=和风天气。
+  # M4 天气（双源可插拔）。default_provider 只能选一个：qweather | openmeteo。
   # 密钥不入库：在管理台「天气配置」页填写，或设 QWEATHER_API_KEY 环境变量。
-  provider: qweather
+  provider: qweather              # 兼容旧版本的单源字段
+  default_provider: qweather      # 默认源：qweather=和风天气（需 Key） | openmeteo=免密钥
+  openmeteo_api_host: ""          # 留空用官方 https://api.open-meteo.com（可填国内反代）
   api_host: ""              # 和风独立 API Host，形如 abc123.qweatherapi.com（旧 devapi.qweather.com 已停用）
   api_key: ""               # 管理台填写，留空则读下方 api_key_env
   api_key_env: QWEATHER_API_KEY

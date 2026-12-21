@@ -103,17 +103,19 @@ type NewsConfig struct {
 
 // WeatherConfig 天气数据源配置（M4，可插拔 provider）。
 type WeatherConfig struct {
-	Provider    string `yaml:"provider"`     // qweather
-	APIHost     string `yaml:"api_host"`     // 和风独立 API Host，形如 abc123.qweatherapi.com
-	APIKey      string `yaml:"api_key"`      // 管理台保存的 key（优先于环境变量）
-	APIKeyEnv   string `yaml:"api_key_env"`  // key 所在环境变量名
-	Auth        string `yaml:"auth"`         // key | jwt
-	KeyID       string `yaml:"key_id"`       // JWT 凭据 ID
-	DeveloperID string `yaml:"developer_id"` // JWT 开发者 ID
-	ProjectID   string `yaml:"project_id"`   // JWT 项目 ID
-	PrivateKey  string `yaml:"private_key"`  // JWT Ed25519 私钥（敏感，脱敏展示）
-	DefaultCity string `yaml:"default_city"` // IP 定位失败兜底城市
-	Timezone    string `yaml:"timezone"`     // 报时工具时区，默认 Asia/Shanghai
+	Provider         string `yaml:"provider"`           // 兼容旧配置；新配置以 DefaultProvider 为准
+	DefaultProvider  string `yaml:"default_provider"`   // 默认源：qweather | openmeteo，只能一个
+	OpenMeteoAPIHost string `yaml:"openmeteo_api_host"` // Open-Meteo API 地址，留空用官方域名
+	APIHost          string `yaml:"api_host"`           // 和风独立 API Host，形如 abc123.qweatherapi.com
+	APIKey           string `yaml:"api_key"`            // 管理台保存的 key（优先于环境变量）
+	APIKeyEnv        string `yaml:"api_key_env"`        // key 所在环境变量名
+	Auth             string `yaml:"auth"`               // key | jwt
+	KeyID            string `yaml:"key_id"`             // JWT 凭据 ID
+	DeveloperID      string `yaml:"developer_id"`       // JWT 开发者 ID
+	ProjectID        string `yaml:"project_id"`         // JWT 项目 ID
+	PrivateKey       string `yaml:"private_key"`        // JWT Ed25519 私钥（敏感，脱敏展示）
+	DefaultCity      string `yaml:"default_city"`       // IP 定位失败兜底城市
+	Timezone         string `yaml:"timezone"`           // 报时工具时区，默认 Asia/Shanghai
 }
 
 // ServerConfig HTTP/WS 监听与下发给设备的地址。
@@ -735,6 +737,8 @@ func UpdateWeather(path string, w WeatherConfig) error {
 	}
 	fields := []struct{ key, val string }{
 		{"provider", w.Provider},
+		{"default_provider", w.DefaultProvider},
+		{"openmeteo_api_host", w.OpenMeteoAPIHost},
 		{"api_host", w.APIHost},
 		{"api_key", w.APIKey},
 		{"api_key_env", w.APIKeyEnv},

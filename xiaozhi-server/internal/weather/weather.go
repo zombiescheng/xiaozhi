@@ -15,17 +15,36 @@ import (
 // Config 天气数据源配置。密钥不入库：优先 APIKey（管理台保存），
 // 留空时用 APIKeyEnv 指向的环境变量。
 type Config struct {
-	Provider    string `yaml:"provider"`     // qweather（当前唯一实现）
-	APIHost     string `yaml:"api_host"`     // 和风独立 API Host，如 abc123.qweatherapi.com
-	APIKey      string `yaml:"api_key"`      // 管理台保存的 key
-	APIKeyEnv   string `yaml:"api_key_env"`  // key 所在环境变量名
-	Auth        string `yaml:"auth"`         // key | jwt，默认 key
-	KeyID       string `yaml:"key_id"`       // JWT: 凭据 ID
-	DeveloperID string `yaml:"developer_id"` // JWT: 开发者 ID（Q 开头）
-	ProjectID   string `yaml:"project_id"`   // JWT: 项目 ID
-	PrivateKey  string `yaml:"private_key"`  // JWT: Ed25519 私钥 PEM（不入库，管理台填）
-	DefaultCity string `yaml:"default_city"` // IP 定位失败时的兜底城市
-	Timezone    string `yaml:"timezone"`     // 报时工具时区（由 admin 透传，provider 不使用）
+	Provider         string `yaml:"provider"`           // 旧版单源字段；新配置以 DefaultProvider 为准
+	DefaultProvider  string `yaml:"default_provider"`   // 默认数据源：qweather | openmeteo，只能选一个
+	APIHost          string `yaml:"api_host"`           // 和风独立 API Host，如 abc123.qweatherapi.com
+	APIKey           string `yaml:"api_key"`            // 管理台保存的 key
+	APIKeyEnv        string `yaml:"api_key_env"`        // key 所在环境变量名
+	Auth             string `yaml:"auth"`               // key | jwt，默认 key
+	KeyID            string `yaml:"key_id"`             // JWT: 凭据 ID
+	DeveloperID      string `yaml:"developer_id"`       // JWT: 开发者 ID（Q 开头）
+	ProjectID        string `yaml:"project_id"`         // JWT: 项目 ID
+	PrivateKey       string `yaml:"private_key"`        // JWT: Ed25519 私钥 PEM（不入库，管理台填）
+	OpenMeteoAPIHost string `yaml:"openmeteo_api_host"` // Open-Meteo API 地址，留空用官方域名（免密钥）
+	DefaultCity      string `yaml:"default_city"`       // IP 定位失败时的兜底城市
+	Timezone         string `yaml:"timezone"`           // 报时工具时区（同时用于 Open-Meteo 预报时区）
+}
+
+// EffectiveProvider 返回当前生效的默认源；兼容旧配置里只有 provider 的情况。
+func (c Config) EffectiveProvider() string {
+	if v := strings.ToLower(strings.TrimSpace(c.DefaultProvider)); v != "" {
+		return v
+	}
+	return strings.ToLower(strings.TrimSpace(c.Provider))
+}
+
+// ValidProvider 判断是否为受支持的天气源。
+func ValidProvider(name string) bool {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "qweather", "openmeteo", "open-meteo":
+		return true
+	}
+	return false
 }
 
 // EffectiveKey 返回实际可用的 API Key：管理台值优先，回退环境变量。
@@ -90,12 +109,26 @@ type WeatherProvider interface {
 	Query(ctx context.Context, loc Location, withForecast bool) (*Report, error)
 }
 
-// New 按配置构造 provider。未知 provider 返回清晰错误，便于后台测试端点回显。
+// New 按默认源构造 provider。未知 provider 返回清晰错误，便于后台测试端点回显。
 func New(cfg Config) (WeatherProvider, error) {
-	switch strings.ToLower(strings.TrimSpace(cfg.Provider)) {
+	switch cfg.EffectiveProvider() {
 	case "", "qweather":
 		return NewQWeather(cfg)
+	case "openmeteo", "open-meteo":
+		return NewOpenMeteo(cfg)
 	default:
-		return nil, fmt.Errorf("未知天气数据源 %q（当前支持: qweather）", cfg.Provider)
+		return nil, fmt.Errorf("未知天气数据源 %q（当前支持: qweather、openmeteo）", cfg.EffectiveProvider())
+	}
+}
+
+// NewFor 按指定源构造 provider（后台「测试查询」可分别验证两个源）。
+func NewFor(cfg Config, provider string) (WeatherProvider, error) {
+	switch strings.ToLower(strings.TrimSpace(provider)) {
+	case "", "qweather":
+		return NewQWeather(cfg)
+	case "openmeteo", "open-meteo":
+		return NewOpenMeteo(cfg)
+	default:
+		return nil, fmt.Errorf("未知天气数据源 %q（当前支持: qweather、openmeteo）", provider)
 	}
 }

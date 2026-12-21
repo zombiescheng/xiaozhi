@@ -22,36 +22,50 @@ func (s *Server) SetWeather(holder *tool.ProviderHolder, locator *weather.IPLoca
 	return s
 }
 
+// weatherProviderView 是「数据源」卡片展示项：两个源各自的配置状态 + 默认标记。
+type weatherProviderView struct {
+	Name       string `json:"name"`
+	Label      string `json:"label"`
+	Configured bool   `json:"configured"`
+	Default    bool   `json:"default"`
+	Note       string `json:"note"`
+}
+
 type weatherView struct {
-	Provider      string `json:"provider"`
-	APIHost       string `json:"api_host"`
-	APIKeyEnv     string `json:"api_key_env"`
-	APIKey        string `json:"api_key"`
-	APIKeySet     bool   `json:"api_key_set"`
-	Auth          string `json:"auth"`
-	KeyID         string `json:"key_id"`
-	DeveloperID   string `json:"developer_id"`
-	ProjectID     string `json:"project_id"`
-	PrivateKey    string `json:"private_key"`
-	PrivateKeySet bool   `json:"private_key_set"`
-	DefaultCity   string `json:"default_city"`
-	Timezone      string `json:"timezone"`
-	Running       bool   `json:"running"`
-	DetectedCity  string `json:"detected_city,omitempty"`
+	Provider         string                `json:"provider"`
+	DefaultProvider  string                `json:"default_provider"`
+	OpenMeteoAPIHost string                `json:"openmeteo_api_host"`
+	Providers        []weatherProviderView `json:"providers"`
+	APIHost          string                `json:"api_host"`
+	APIKeyEnv        string                `json:"api_key_env"`
+	APIKey           string                `json:"api_key"`
+	APIKeySet        bool                  `json:"api_key_set"`
+	Auth             string                `json:"auth"`
+	KeyID            string                `json:"key_id"`
+	DeveloperID      string                `json:"developer_id"`
+	ProjectID        string                `json:"project_id"`
+	PrivateKey       string                `json:"private_key"`
+	PrivateKeySet    bool                  `json:"private_key_set"`
+	DefaultCity      string                `json:"default_city"`
+	Timezone         string                `json:"timezone"`
+	Running          bool                  `json:"running"`
+	DetectedCity     string                `json:"detected_city,omitempty"`
 }
 
 type weatherSaveReq struct {
-	Provider    string `json:"provider"`
-	APIHost     string `json:"api_host"`
-	APIKey      string `json:"api_key"` // 留空沿用旧值
-	APIKeyEnv   string `json:"api_key_env"`
-	Auth        string `json:"auth"`
-	KeyID       string `json:"key_id"`
-	DeveloperID string `json:"developer_id"`
-	ProjectID   string `json:"project_id"`
-	PrivateKey  string `json:"private_key"` // 留空沿用旧值
-	DefaultCity string `json:"default_city"`
-	Timezone    string `json:"timezone"`
+	Provider         string `json:"provider"`
+	DefaultProvider  string `json:"default_provider"`
+	OpenMeteoAPIHost string `json:"openmeteo_api_host"`
+	APIHost          string `json:"api_host"`
+	APIKey           string `json:"api_key"` // 留空沿用旧值
+	APIKeyEnv        string `json:"api_key_env"`
+	Auth             string `json:"auth"`
+	KeyID            string `json:"key_id"`
+	DeveloperID      string `json:"developer_id"`
+	ProjectID        string `json:"project_id"`
+	PrivateKey       string `json:"private_key"` // 留空沿用旧值
+	DefaultCity      string `json:"default_city"`
+	Timezone         string `json:"timezone"`
 }
 
 // effectiveWeatherCfg 返回当前内存中的天气配置（带真实密钥，仅供内部构造 provider）。
@@ -93,8 +107,15 @@ func (s *Server) weatherGet(w http.ResponseWriter, r *http.Request) {
 	if key == "" && cfg.APIKeyEnv != "" {
 		key = os.Getenv(cfg.APIKeyEnv)
 	}
+	def := cfg.EffectiveProvider()
+	qwReady := cfg.APIHost != "" && (key != "" || (cfg.Auth == "jwt" && cfg.KeyID != "" && cfg.DeveloperID != "" && cfg.ProjectID != "" && cfg.PrivateKey != ""))
 	view := weatherView{
-		Provider: cfg.Provider, APIHost: cfg.APIHost, APIKeyEnv: cfg.APIKeyEnv,
+		Provider: cfg.Provider, DefaultProvider: def, OpenMeteoAPIHost: cfg.OpenMeteoAPIHost,
+		Providers: []weatherProviderView{
+			{Name: "qweather", Label: "和风天气", Configured: qwReady, Default: def == "qweather", Note: "中文现象、预警齐全，需申请 Key"},
+			{Name: "openmeteo", Label: "Open-Meteo", Configured: true, Default: def == "openmeteo", Note: "免密钥、开箱即用，免费层限非商用"},
+		},
+		APIHost: cfg.APIHost, APIKeyEnv: cfg.APIKeyEnv,
 		APIKey: maskKey(key), APIKeySet: key != "", Auth: cfg.Auth,
 		KeyID: cfg.KeyID, DeveloperID: cfg.DeveloperID, ProjectID: cfg.ProjectID,
 		PrivateKey: maskKey(cfg.PrivateKey), PrivateKeySet: cfg.PrivateKey != "",
@@ -117,8 +138,19 @@ func (s *Server) weatherSave(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cur, _ := s.currentWeather(r)
+	def := firstNonEmpty(req.DefaultProvider, req.Provider, cur.EffectiveProvider())
+	if !weather.ValidProvider(def) {
+		writeJSON(w, map[string]any{"ok": false, "error": "默认数据源只能是 qweather 或 openmeteo"})
+		return
+	}
 	next := cur
-	next.Provider = firstNonEmpty(req.Provider, cur.Provider)
+	// 只能有一个默认源：单选值同时写入新字段与旧字段（兼容旧版本读取）。
+	next.DefaultProvider = strings.ToLower(strings.TrimSpace(def))
+	if next.DefaultProvider == "open-meteo" {
+		next.DefaultProvider = "openmeteo"
+	}
+	next.Provider = next.DefaultProvider
+	next.OpenMeteoAPIHost = firstNonEmpty(req.OpenMeteoAPIHost, cur.OpenMeteoAPIHost)
 	next.APIHost = firstNonEmpty(req.APIHost, cur.APIHost)
 	next.APIKeyEnv = firstNonEmpty(req.APIKeyEnv, cur.APIKeyEnv)
 	next.Auth = firstNonEmpty(req.Auth, cur.Auth)
@@ -136,7 +168,8 @@ func (s *Server) weatherSave(w http.ResponseWriter, r *http.Request) {
 	if next.Auth == "" {
 		next.Auth = "key"
 	}
-	if next.Provider == "" {
+	if next.DefaultProvider == "" {
+		next.DefaultProvider = "qweather"
 		next.Provider = "qweather"
 	}
 
@@ -156,7 +189,8 @@ func (s *Server) weatherSave(w http.ResponseWriter, r *http.Request) {
 	} else {
 		// 单账号兼容：落盘到配置文件。敏感字段留空沿用旧值。
 		saved := config.WeatherConfig{
-			Provider: next.Provider, APIHost: next.APIHost, APIKey: req.APIKey,
+			Provider: next.Provider, DefaultProvider: next.DefaultProvider,
+			OpenMeteoAPIHost: next.OpenMeteoAPIHost, APIHost: next.APIHost, APIKey: req.APIKey,
 			APIKeyEnv: next.APIKeyEnv, Auth: next.Auth, KeyID: next.KeyID,
 			DeveloperID: next.DeveloperID, ProjectID: next.ProjectID,
 			PrivateKey: req.PrivateKey, DefaultCity: next.DefaultCity, Timezone: next.Timezone,
@@ -185,7 +219,8 @@ func (s *Server) weatherTest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		City string `json:"city"`
+		City     string `json:"city"`
+		Provider string `json:"provider"` // 可选：指定要测试的源，不传则测当前默认源
 	}
 	_ = json.NewDecoder(r.Body).Decode(&req)
 	cfg, holder := s.currentWeather(r)
@@ -198,7 +233,14 @@ func (s *Server) weatherTest(w http.ResponseWriter, r *http.Request) {
 	}
 
 	p := weather.WeatherProvider(nil)
-	if holder != nil {
+	if req.Provider != "" && !strings.EqualFold(req.Provider, cfg.EffectiveProvider()) {
+		tp, err := weather.NewFor(cfg, req.Provider)
+		if err != nil {
+			writeJSON(w, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		p = tp
+	} else if holder != nil {
 		p = holder.Get()
 	}
 	if p == nil {

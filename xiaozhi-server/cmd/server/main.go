@@ -121,7 +121,8 @@ func main() {
 	// 天气 provider 构造失败不致命（如尚未申请和风 Key）：记日志并跳过注册，
 	// 其余工具照常工作，后台「天气配置」页可随时修好后热更新。
 	wcfg := weather.Config{
-		Provider: cfg.Weather.Provider, APIHost: cfg.Weather.APIHost,
+		Provider: cfg.Weather.Provider, DefaultProvider: cfg.Weather.DefaultProvider,
+		OpenMeteoAPIHost: cfg.Weather.OpenMeteoAPIHost, APIHost: cfg.Weather.APIHost,
 		APIKey: cfg.Weather.APIKey, APIKeyEnv: cfg.Weather.APIKeyEnv,
 		Auth: cfg.Weather.Auth, KeyID: cfg.Weather.KeyID,
 		DeveloperID: cfg.Weather.DeveloperID, ProjectID: cfg.Weather.ProjectID,

@@ -1,27 +1,36 @@
 <script setup>
-import { ref, reactive, onMounted } from 'vue'
+import { ref, reactive, computed, onMounted } from 'vue'
 import { api } from '../api'
 
 const form = reactive({
-  provider: 'qweather', api_host: '', api_key: '', api_key_env: 'QWEATHER_API_KEY',
+  default_provider: 'qweather',
+  api_host: '', api_key: '', api_key_env: 'QWEATHER_API_KEY',
   auth: 'key', key_id: '', developer_id: '', project_id: '', private_key: '',
+  openmeteo_api_host: '',
   default_city: '北京', timezone: 'Asia/Shanghai',
 })
 const view = ref(null)
 const busy = ref(false)
 const result = ref(null)
 const testCity = ref('')
+const testProvider = ref('')
+
+const sources = computed(() => view.value?.providers?.length ? view.value.providers : [
+  { name: 'qweather', label: '和风天气', configured: false, default: true, note: '中文现象、预警齐全，需申请 Key' },
+  { name: 'openmeteo', label: 'Open-Meteo', configured: true, default: false, note: '免密钥、开箱即用，免费层限非商用' },
+])
 
 async function load() {
   try {
     view.value = await api.weather()
-    form.provider = view.value.provider || 'qweather'
+    form.default_provider = view.value.default_provider || view.value.provider || 'qweather'
     form.api_host = view.value.api_host || ''
     form.api_key_env = view.value.api_key_env || 'QWEATHER_API_KEY'
     form.auth = view.value.auth || 'key'
     form.key_id = view.value.key_id || ''
     form.developer_id = view.value.developer_id || ''
     form.project_id = view.value.project_id || ''
+    form.openmeteo_api_host = view.value.openmeteo_api_host || ''
     form.default_city = view.value.default_city || '北京'
     form.timezone = view.value.timezone || 'Asia/Shanghai'
     // 密钥只显示脱敏状态，绝不用脱敏值回填输入框
@@ -33,9 +42,9 @@ async function testConn() {
   busy.value = true
   result.value = null
   try {
-    const r = await api.weatherTest({ city: testCity.value })
+    const r = await api.weatherTest({ city: testCity.value, provider: testProvider.value })
     result.value = r.ok
-      ? { ok: true, text: `查询成功｜${r.city} ${r.text} ${r.temp}℃（体感 ${r.feels_like}℃，湿度 ${r.humidity}%）` }
+      ? { ok: true, text: `查询成功｜${r.provider} · ${r.city} ${r.text} ${r.temp}℃（体感 ${r.feels_like}℃，湿度 ${r.humidity}%）` }
       : { ok: false, text: r.error || '测试失败' }
   } catch (e) {
     result.value = { ok: false, text: String(e) }
@@ -70,23 +79,36 @@ onMounted(load)
 <template>
   <div class="page">
     <div class="card panel">
-      <h2>天气与报时 <span class="tag">M4 · 可插拔 provider</span></h2>
+      <h2>天气与报时 <span class="tag">双源可选 · 单选默认</span></h2>
       <div class="current-bar">
         <span class="pill" :class="view?.running ? 'on' : 'warn'">
           天气服务：{{ view?.running ? '已就绪' : view ? '未配置' : '读取中…' }}
         </span>
-        <span class="cur-item"><b>数据源</b> {{ view?.provider || '-' }}</span>
-        <span class="cur-item"><b>API Host</b> {{ view?.api_host || '未设置' }}</span>
-        <span class="cur-item"><b>Key</b> {{ view?.api_key_set ? view.api_key : '未设置' }}</span>
+        <span class="cur-item"><b>默认源</b> {{ sources.find(s => s.default)?.label || form.default_provider }}</span>
         <span class="cur-item"><b>定位城市</b> {{ view?.detected_city || view?.default_city || '-' }}</span>
       </div>
 
       <div class="note">
         对设备说「今天天气怎么样」「现在几点」即可触发。城市没说时自动按后台公网 IP 定位；
-        报时零依赖随时可用，天气需先配置数据源。当前实现：<b>和风天气 qweather</b>。
+        报时零依赖随时可用。两个数据源可分别配置，但<b>只能选一个作为默认源</b>，对话时只用默认源查询。
       </div>
 
-      <div class="section-label">① 和风天气凭据（申请地址 console.qweather.com）</div>
+      <div class="section-label">① 默认数据源（单选）</div>
+      <div class="source-list">
+        <label v-for="p in sources" :key="p.name" class="source-card" :class="{ active: form.default_provider === p.name }">
+          <input type="radio" name="weather-default" :value="p.name" v-model="form.default_provider" />
+          <div class="src-body">
+            <div class="src-title">
+              <b>{{ p.label }}</b>
+              <span class="pill" :class="p.configured ? 'on' : 'warn'">{{ p.configured ? '已就绪' : '待配置' }}</span>
+              <span v-if="p.default" class="default-tag">当前默认</span>
+            </div>
+            <div class="src-note">{{ p.note }}</div>
+          </div>
+        </label>
+      </div>
+
+      <div class="section-label">② 和风天气凭据（申请地址 console.qweather.com）</div>
       <div class="form-grid">
         <label class="field wide">
           <span>API Host <em>（控制台「设置」页，形如 abc123.qweatherapi.com；旧 devapi.qweather.com 已停用）</em></span>
@@ -108,14 +130,6 @@ onMounted(load)
           <input v-model="form.api_key" type="password" autocomplete="off"
                  :placeholder="view?.api_key_set ? '当前：' + view.api_key + '（留空不覆盖）' : '粘贴和风 Key'" />
         </label>
-        <label class="field">
-          <span>兜底城市</span>
-          <input v-model="form.default_city" type="text" placeholder="北京" />
-        </label>
-        <label class="field">
-          <span>报时时区</span>
-          <input v-model="form.timezone" type="text" placeholder="Asia/Shanghai" />
-        </label>
       </div>
 
       <div v-if="form.auth === 'jwt'" class="jwt-box">
@@ -131,9 +145,38 @@ onMounted(load)
         </div>
       </div>
 
+      <div class="section-label">③ Open-Meteo（免密钥）</div>
+      <div class="form-grid">
+        <label class="field wide">
+          <span>API 地址 <em>（留空 = 官方 https://api.open-meteo.com；也可填国内反代地址）</em></span>
+          <input v-model="form.openmeteo_api_host" type="text" placeholder="https://api.open-meteo.com" spellcheck="false" />
+        </label>
+      </div>
+      <div class="note">
+        Open-Meteo 无需注册和密钥，保存后即可查询；实况含温度、体感、湿度、天气现象与风力，预报 3 天。
+        天气现象由 WMO 代码映射为中文。免费层限非商用，商用需订阅；如需预警/AQI 等能力请用和风。
+      </div>
+
+      <div class="section-label">④ 公共设置</div>
+      <div class="form-grid">
+        <label class="field">
+          <span>兜底城市</span>
+          <input v-model="form.default_city" type="text" placeholder="北京" />
+        </label>
+        <label class="field">
+          <span>报时时区 <em>（同时用于 Open-Meteo 预报）</em></span>
+          <input v-model="form.timezone" type="text" placeholder="Asia/Shanghai" />
+        </label>
+      </div>
+
       <div class="actions">
         <button type="button" class="btn" :disabled="busy" @click="testConn">测试查询</button>
         <button type="button" class="btn primary" :disabled="busy" @click="save">保存并生效</button>
+        <select v-model="testProvider" class="city-input" title="测试查询使用的源">
+          <option value="">跟随默认源</option>
+          <option value="qweather">和风天气</option>
+          <option value="openmeteo">Open-Meteo</option>
+        </select>
         <input v-model="testCity" class="city-input" type="text" placeholder="测试城市，如 北京" />
         <span v-if="busy" class="busy">处理中…</span>
       </div>
@@ -143,7 +186,7 @@ onMounted(load)
       </div>
 
       <div class="note">
-        <b>申请步骤：</b>注册和风天气控制台 → 项目管理创建项目 → 添加凭据（API KEY 或 JWT）→
+        <b>和风申请步骤：</b>注册和风天气控制台 → 项目管理创建项目 → 添加凭据（API KEY 或 JWT）→
         复制「设置」页的 API Host 与凭据值填到上方。免费额度每月 5 万次，个人使用足够。
         Key 与私钥保存在本地 <code>config.yaml</code>，页面只显示脱敏值；也可用环境变量 <code>QWEATHER_API_KEY</code>。
       </div>
@@ -163,8 +206,21 @@ onMounted(load)
   font-size: 11.5px; font-weight: 650; color: var(--muted);
   letter-spacing: .3px; margin: 18px 0 9px;
 }
+.source-list { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+@media (max-width: 900px) { .source-list, .form-grid { grid-template-columns: 1fr; } }
+.source-card {
+  display: flex; align-items: flex-start; gap: 10px; cursor: pointer;
+  border: 1px solid var(--line); border-radius: 9px; padding: 12px 14px;
+  transition: .15s; background: #fff;
+}
+.source-card:hover { border-color: #93c5fd; }
+.source-card.active { border-color: var(--brand); background: #f5f9ff; box-shadow: 0 0 0 2px rgba(37,99,235,.08); }
+.source-card input[type="radio"] { margin-top: 3px; accent-color: var(--brand); width: 15px; height: 15px; }
+.src-body { flex: 1; min-width: 0; }
+.src-title { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; font-size: 13px; }
+.src-note { margin-top: 5px; font-size: 11.5px; color: var(--muted); line-height: 1.5; }
+.default-tag { font-size: 10.5px; color: var(--brand); background: #e8f1ff; border-radius: 4px; padding: 2px 6px; }
 .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 13px; }
-@media (max-width: 900px) { .form-grid { grid-template-columns: 1fr; } }
 .field { display: flex; flex-direction: column; gap: 5px; font-size: 12.5px; color: var(--muted); }
 .field.wide { grid-column: 1 / -1; }
 .field em { font-style: normal; font-size: 11px; color: #9ca3af; }
