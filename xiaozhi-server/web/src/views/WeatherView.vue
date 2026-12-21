@@ -123,10 +123,6 @@ onMounted(load)
               <option value="jwt">JWT（更安全，需 Ed25519 密钥对）</option>
             </select>
           </label>
-          <label class="field">
-            <span>Key 环境变量名</span>
-            <input v-model="form.api_key_env" type="text" spellcheck="false" />
-          </label>
           <label class="field" v-if="form.auth === 'key'">
             <span>API Key <em>（留空 = 沿用已有）</em></span>
             <input v-model="form.api_key" type="password" autocomplete="off"
