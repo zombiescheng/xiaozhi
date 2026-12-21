@@ -108,56 +108,67 @@ onMounted(load)
         </label>
       </div>
 
-      <div class="section-label">② 和风天气凭据（申请地址 console.qweather.com）</div>
-      <div class="form-grid">
-        <label class="field wide">
-          <span>API Host <em>（控制台「设置」页，形如 abc123.qweatherapi.com；旧 devapi.qweather.com 已停用）</em></span>
-          <input v-model="form.api_host" type="text" placeholder="abc123.qweatherapi.com" spellcheck="false" />
-        </label>
-        <label class="field">
-          <span>认证方式</span>
-          <select v-model="form.auth" class="field-input">
-            <option value="key">API Key（简单，先用这个）</option>
-            <option value="jwt">JWT（更安全，需 Ed25519 密钥对）</option>
-          </select>
-        </label>
-        <label class="field">
-          <span>Key 环境变量名</span>
-          <input v-model="form.api_key_env" type="text" spellcheck="false" />
-        </label>
-        <label class="field" v-if="form.auth === 'key'">
-          <span>API Key <em>（留空 = 沿用已有）</em></span>
-          <input v-model="form.api_key" type="password" autocomplete="off"
-                 :placeholder="view?.api_key_set ? '当前：' + view.api_key + '（留空不覆盖）' : '粘贴和风 Key'" />
-        </label>
-      </div>
-
-      <div v-if="form.auth === 'jwt'" class="jwt-box">
-        <div class="section-label">JWT 参数（私钥不入库，仅在本地生效）</div>
+      <!-- 配置区随默认源单选切换：只显示当前默认源的配置 -->
+      <template v-if="form.default_provider === 'qweather'">
+        <div class="section-label">② 和风天气配置（申请地址 console.qweather.com）</div>
         <div class="form-grid">
-          <label class="field"><span>凭据 ID (kid)</span><input v-model="form.key_id" type="text" /></label>
-          <label class="field"><span>开发者 ID (iss)</span><input v-model="form.developer_id" type="text" /></label>
-          <label class="field"><span>项目 ID (sub)</span><input v-model="form.project_id" type="text" /></label>
           <label class="field wide">
-            <span>Ed25519 私钥 PEM <em>（留空 = 沿用已有）</em></span>
-            <textarea v-model="form.private_key" rows="3" :placeholder="view?.private_key_set ? '已设置，留空不覆盖' : '-----BEGIN PRIVATE KEY-----…'"></textarea>
+            <span>API Host <em>（控制台「设置」页，形如 abc123.qweatherapi.com；旧 devapi.qweather.com 已停用）</em></span>
+            <input v-model="form.api_host" type="text" placeholder="abc123.qweatherapi.com" spellcheck="false" />
+          </label>
+          <label class="field">
+            <span>认证方式</span>
+            <select v-model="form.auth" class="field-input">
+              <option value="key">API Key（简单，先用这个）</option>
+              <option value="jwt">JWT（更安全，需 Ed25519 密钥对）</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>Key 环境变量名</span>
+            <input v-model="form.api_key_env" type="text" spellcheck="false" />
+          </label>
+          <label class="field" v-if="form.auth === 'key'">
+            <span>API Key <em>（留空 = 沿用已有）</em></span>
+            <input v-model="form.api_key" type="password" autocomplete="off"
+                   :placeholder="view?.api_key_set ? '当前：' + view.api_key + '（留空不覆盖）' : '粘贴和风 Key'" />
           </label>
         </div>
-      </div>
 
-      <div class="section-label">③ Open-Meteo（免密钥）</div>
-      <div class="form-grid">
-        <label class="field wide">
-          <span>API 地址 <em>（留空 = 官方 https://api.open-meteo.com；也可填国内反代地址）</em></span>
-          <input v-model="form.openmeteo_api_host" type="text" placeholder="https://api.open-meteo.com" spellcheck="false" />
-        </label>
-      </div>
-      <div class="note">
-        Open-Meteo 无需注册和密钥，保存后即可查询；实况含温度、体感、湿度、天气现象与风力，预报 3 天。
-        天气现象由 WMO 代码映射为中文。免费层限非商用，商用需订阅；如需预警/AQI 等能力请用和风。
-      </div>
+        <div v-if="form.auth === 'jwt'" class="jwt-box">
+          <div class="section-label">JWT 参数（私钥不入库，仅在本地生效）</div>
+          <div class="form-grid">
+            <label class="field"><span>凭据 ID (kid)</span><input v-model="form.key_id" type="text" /></label>
+            <label class="field"><span>开发者 ID (iss)</span><input v-model="form.developer_id" type="text" /></label>
+            <label class="field"><span>项目 ID (sub)</span><input v-model="form.project_id" type="text" /></label>
+            <label class="field wide">
+              <span>Ed25519 私钥 PEM <em>（留空 = 沿用已有）</em></span>
+              <textarea v-model="form.private_key" rows="3" :placeholder="view?.private_key_set ? '已设置，留空不覆盖' : '-----BEGIN PRIVATE KEY-----…'"></textarea>
+            </label>
+          </div>
+        </div>
 
-      <div class="section-label">④ 公共设置</div>
+        <div class="note">
+          <b>申请步骤：</b>注册和风天气控制台 → 项目管理创建项目 → 添加凭据（API KEY 或 JWT）→
+          复制「设置」页的 API Host 与凭据值填到上方。免费额度每月 5 万次，个人使用足够。
+          Key 与私钥仅保存在本地配置，页面只显示脱敏值；也可用环境变量 <code>QWEATHER_API_KEY</code>。
+        </div>
+      </template>
+
+      <template v-else>
+        <div class="section-label">② Open-Meteo 配置（免密钥）</div>
+        <div class="form-grid">
+          <label class="field wide">
+            <span>API 地址 <em>（留空 = 官方 https://api.open-meteo.com；也可填国内反代地址）</em></span>
+            <input v-model="form.openmeteo_api_host" type="text" placeholder="https://api.open-meteo.com" spellcheck="false" />
+          </label>
+        </div>
+        <div class="note">
+          Open-Meteo 无需注册和密钥，保存后即可查询；实况含温度、体感、湿度、天气现象与风力，预报 3 天。
+          天气现象由 WMO 代码映射为中文。免费层限非商用，商用需订阅；如需预警/AQI 等能力请切换为和风天气。
+        </div>
+      </template>
+
+      <div class="section-label">③ 公共设置</div>
       <div class="form-grid">
         <label class="field">
           <span>兜底城市</span>
@@ -185,11 +196,6 @@ onMounted(load)
         <b>{{ result.ok ? '✓' : '✕' }}</b> {{ result.text }}
       </div>
 
-      <div class="note">
-        <b>和风申请步骤：</b>注册和风天气控制台 → 项目管理创建项目 → 添加凭据（API KEY 或 JWT）→
-        复制「设置」页的 API Host 与凭据值填到上方。免费额度每月 5 万次，个人使用足够。
-        Key 与私钥保存在本地 <code>config.yaml</code>，页面只显示脱敏值；也可用环境变量 <code>QWEATHER_API_KEY</code>。
-      </div>
     </div>
   </div>
 </template>
