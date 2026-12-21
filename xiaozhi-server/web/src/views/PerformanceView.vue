@@ -287,9 +287,8 @@ const hasSegments = computed(() => (data.value?.timing_count || 0) > 0)
         </div>
       </div>
 
-      <div class="grid2">
-        <!-- 工具耗时 -->
-        <div class="panel card" v-if="data.tools?.length">
+      <!-- 工具耗时 -->
+      <div class="panel card" v-if="data.tools?.length">
           <h2>工具调用耗时</h2>
           <table>
             <thead><tr><th>工具</th><th>次数</th><th>平均</th><th>最大</th></tr></thead>
@@ -300,23 +299,6 @@ const hasSegments = computed(() => (data.value?.timing_count || 0) > 0)
               </tr>
             </tbody>
           </table>
-        </div>
-
-        <!-- 平均结构指标 -->
-        <div class="panel card">
-          <h2>平均结构</h2>
-          <div class="kv"><span class="k">每轮 LLM 调用</span><span class="v">{{ num(data.turn_count) }} 次</span></div>
-          <div class="kv"><span class="k">每轮 TTS 句子</span><span class="v">{{ num(data.sentence_count) }} 句</span></div>
-          <div class="kv"><span class="k">每轮下发帧数</span><span class="v">{{ num(data.chunk_count, 0) }} 帧</span></div>
-          <div class="kv"><span class="k">每轮生成字数</span><span class="v">{{ num(data.char_count, 0) }} 字</span></div>
-          <div class="kv"><span class="k">端到端 P50 / P90</span><span class="v">{{ ms(data.stages?.total?.p50) }} / {{ ms(data.stages?.total?.p90) }}</span></div>
-          <div class="kv"><span class="k">打断率</span><span class="v">{{ num(data.interrupt_rate * 100, 0) }}%</span></div>
-        </div>
-      </div>
-
-      <div class="note footnote">
-        数据来源：每轮对话结束时的埋点快照，保存在 <code>data/history.*.jsonl</code>。
-        统计范围为服务内存中保留的记录（默认上限 1000 轮）。执行「清空对话记录」会一并清空统计数据。
       </div>
     </template>
 
@@ -346,7 +328,6 @@ const hasSegments = computed(() => (data.value?.timing_count || 0) > 0)
 .dot-color { display: inline-block; width: 9px; height: 9px; border-radius: 3px; margin-right: 7px; }
 tr.summary { background: #fafbfc; }
 .share-cell { min-width: 90px; }
-.footnote { margin-top: 6px; margin-bottom: 0; }
 .rounds { margin-top: 0; margin-bottom: 18px; }
 .chart-empty { text-align: center; padding: 28px 20px; color: var(--muted); font-size: 13px; }
 .chart-empty .big { font-size: 30px; color: #cbd5e1; margin-bottom: 8px; }
