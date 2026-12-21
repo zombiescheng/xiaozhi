@@ -4,7 +4,6 @@ package admin
 import (
 	"encoding/json"
 	"net/http"
-	"runtime"
 	"strconv"
 	"sync"
 	"time"
@@ -193,39 +192,22 @@ func writeJSON(w http.ResponseWriter, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
-// overview 真实运行时指标：内存、goroutine、运行时长、在线设备、能力/工具数量。
+// overview 运行时概况：运行时长、在线设备、已注册工具与服务地址。
 func (s *Server) overview(w http.ResponseWriter, r *http.Request) {
 	// 总览（含性能分析）仅管理员可见；普通账号只拿到心跳字段用于维持轮询。
 	if !isAdminRequest(r) {
 		writeJSON(w, map[string]any{"restricted": true, "phase": s.phase})
 		return
 	}
-	var m runtime.MemStats
-	runtime.ReadMemStats(&m)
 	writeJSON(w, map[string]any{
-		"phase":      s.phase,
-		"uptime_sec": int64(time.Since(s.startedAt).Seconds()),
-		"started_at": s.startedAt.Format(time.RFC3339),
-		"goroutines": runtime.NumGoroutine(),
-		"mem": map[string]any{
-			"alloc_mb":       roundMB(m.Alloc),
-			"heap_alloc_mb":  roundMB(m.HeapAlloc),
-			"sys_mb":         roundMB(m.Sys),
-			"total_alloc_mb": roundMB(m.TotalAlloc),
-			"gc_cycles":      m.NumGC,
-		},
-		"mem_target_mb":  200,
+		"uptime_sec":     int64(time.Since(s.startedAt).Seconds()),
+		"started_at":     s.startedAt.Format(time.RFC3339),
 		"online_devices": s.devices.Count(),
 		"tool_count":     len(s.tools.Specs()),
 		"listen_addr":    s.cfg.Server.ListenAddr,
 		"ws_url":         s.cfg.Server.WebSocketURL,
 		"ota_path":       s.cfg.Protocol.OTAPath,
 	})
-}
-
-func roundMB(b uint64) float64 {
-	// 保留两位小数，避免 <1MB 时被整数除法截断成 0
-	return float64(uint64(float64(b)/1024/1024*100)) / 100
 }
 
 // devicesInfo 在线设备实时快照。
