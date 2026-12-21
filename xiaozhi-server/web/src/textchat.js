@@ -1,27 +1,15 @@
 import { reactive } from 'vue'
 
-// 文字调试台的全局会话：连接与消息放在模块级单例里，不随组件挂载/卸载而销毁。
-// 这样在管理台里切到别的页面再回来、或刷新页面，连接和对话记录都能恢复。
+// 网页对话的全局会话：连接与消息放在模块级单例里，不随组件挂载/卸载而销毁。
+// 客服弹窗打开/关闭、切换页面都不影响连接；默认自动连接，用户无需配置或绑定设备。
 
 const MSG_KEY = 'xiaozhi.textchat.messages'
-const CFG_KEY = 'xiaozhi.textchat.config'
 const MAX_MSGS = 300
 
+// 管理台网页对话通道：走登录鉴权，免设备绑定，按当前账号归属会话。
 function defaultWS() {
   const proto = location.protocol === 'https:' ? 'wss' : 'ws'
-  return proto + '://' + location.host + '/xiaozhi/v1/'
-}
-
-function loadConfig() {
-  try {
-    const c = JSON.parse(localStorage.getItem(CFG_KEY) || '{}')
-    return {
-      wsBase: c.wsBase || defaultWS(),
-      wantsConnected: !!c.wantsConnected,
-    }
-  } catch {
-    return { wsBase: defaultWS(), wantsConnected: false }
-  }
+  return proto + '://' + location.host + '/api/admin/webchat/ws'
 }
 
 function loadMessages() {
@@ -33,11 +21,8 @@ function loadMessages() {
   }
 }
 
-const cfg = loadConfig()
-
 export const state = reactive({
-  wsBase: cfg.wsBase,
-  wantsConnected: cfg.wantsConnected, // 用户是否希望保持连接（跨刷新保留）
+  wsBase: defaultWS(),
   connected: false,
   connecting: false,
   busy: false,
@@ -55,24 +40,10 @@ let manualClose = false
 let scrollHook = null
 let currentAssistantId = null // 当前轮正在累积的 assistant 消息 id（多句合并到一条）
 
-function saveConfig() {
-  try {
-    localStorage.setItem(CFG_KEY, JSON.stringify({
-      wsBase: state.wsBase,
-      wantsConnected: state.wantsConnected,
-    }))
-  } catch { /* 隐私模式等场景下忽略 */ }
-}
-
 function saveMessages() {
   try {
     localStorage.setItem(MSG_KEY, JSON.stringify(state.messages.slice(-MAX_MSGS)))
   } catch { /* 忽略 */ }
-}
-
-function setWants(v) {
-  state.wantsConnected = v
-  saveConfig()
 }
 
 export function setScrollHook(fn) {
@@ -89,10 +60,10 @@ export function push(role, text, tone) {
 }
 
 function scheduleReconnect() {
-  if (reconnectTimer || !state.wantsConnected) return
+  if (reconnectTimer || manualClose) return
   reconnectTimer = setTimeout(() => {
     reconnectTimer = null
-    if (!ws && state.wantsConnected) {
+    if (!ws) {
       push('system', `正在重连（间隔 ${Math.round(reconnectDelay / 1000)}s）…`)
       connect()
     }
@@ -103,14 +74,7 @@ function scheduleReconnect() {
 export function connect() {
   if (ws || state.connecting) return
   state.lastError = ''
-  let url
-  try {
-    url = state.wsBase.trim()
-    if (!/^wss?:\/\//.test(url)) throw new Error('地址需以 ws:// 或 wss:// 开头')
-  } catch (e) {
-    state.lastError = String(e.message || e)
-    return
-  }
+  const url = state.wsBase.trim()
   let sock
   try {
     sock = new WebSocket(url)
@@ -122,7 +86,6 @@ export function connect() {
   ws = sock
   state.connecting = true
   manualClose = false
-  setWants(true) // 记住“想连接”，刷新页面后据此自动恢复
 
   sock.onopen = () => {
     state.connected = true
@@ -137,13 +100,18 @@ export function connect() {
     }))
   }
   sock.onmessage = (ev) => onFrame(ev.data)
-  sock.onerror = () => { state.lastError = 'WebSocket 出错，请检查地址与服务是否在线' }
-  sock.onclose = () => {
-    const interrupted = !manualClose && state.wantsConnected
+  sock.onerror = () => { state.lastError = 'WebSocket 出错，请检查服务是否在线' }
+  sock.onclose = (ev) => {
+    const interrupted = !manualClose
     state.connected = false
     state.connecting = false
     state.busy = false
     ws = null
+    // 未登录（401/403）时不做无意义重连，等用户重新登录后再由 bootstrap 触发。
+    if (ev && (ev.code === 1008 || ev.code === 1006) && state.lastError) {
+      push('system', '会话已失效，请重新登录后再使用')
+      return
+    }
     if (interrupted) {
       push('system', '连接中断，将自动重连…')
       scheduleReconnect()
@@ -155,9 +123,8 @@ export function connect() {
 }
 
 export function disconnect() {
-  setWants(false) // 主动断开：不自动重连，刷新后也不恢复
-  if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null }
   manualClose = true
+  if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null }
   if (ws) {
     try { ws.close() } catch { /* 忽略 */ }
   } else {
@@ -174,11 +141,9 @@ function appendAssistant(text) {
   }
   const m = state.messages.find((x) => x.id === currentAssistantId)
   if (!m) {
-    // 消息已被裁剪掉，重新起一条
     currentAssistantId = push('assistant', text)
     return
   }
-  // 各句自带标点，直接拼接；换行保留句子边界，气泡内 white-space: pre-wrap 会渲染
   m.text += (m.text ? '\n' : '') + text
   saveMessages()
   if (scrollHook) scrollHook()
@@ -187,15 +152,12 @@ function appendAssistant(text) {
 export function send(text) {
   const t = (text || '').trim()
   if (!t || !ws || ws.readyState !== WebSocket.OPEN || state.busy) return false
-  currentAssistantId = null // 新一轮：重置合并目标
+  currentAssistantId = null
   ws.send(JSON.stringify({ type: 'text', text: t }))
   state.stats.up++
   return true
 }
 
-// 打断本轮对话：发 abort 帧让服务端取消 LLM/TTS。
-// 服务端仅在进入 TTS 后才会在收尾发 tts:stop，卡在思考阶段时不会发，
-// 所以这里本地立即清 busy，避免界面一直卡在“思考/回复中”。
 export function abort() {
   if (!ws || ws.readyState !== WebSocket.OPEN) return
   ws.send(JSON.stringify({ type: 'abort', reason: 'user_abort' }))
@@ -213,7 +175,7 @@ export function clearLog() {
 
 function onFrame(data) {
   if (typeof data !== 'string') {
-    state.stats.down++ // 二进制帧是下行 Opus 音频，仅计数
+    state.stats.down++
     return
   }
   let f
@@ -230,12 +192,12 @@ function onFrame(data) {
     case 'tts':
       if (f.state === 'start') {
         state.busy = true
-        currentAssistantId = null // 新一轮回复，准备累积到一个新气泡
+        currentAssistantId = null
       } else if (f.state === 'stop') {
         state.busy = false
         currentAssistantId = null
       } else if (f.state === 'sentence_start') {
-        appendAssistant(f.text || '') // 同一轮多句合并到同一条消息
+        appendAssistant(f.text || '')
       }
       break
     case 'mcp':
@@ -263,13 +225,10 @@ function handleMCP(payload) {
   }
 }
 
-// 页面加载/重新进入时：若此前处于“想连接”状态则自动恢复连接。
+// 页面加载/弹窗打开时调用：默认总是连接，未连接则发起连接。
 export function bootstrap() {
-  if (state.wantsConnected && !ws && !state.connecting) {
-    push('system', '正在恢复连接…')
-    connect()
-  }
+  if (!ws && !state.connecting) connect()
 }
 
-// 模块被 import 时即尝试恢复（App 启动会加载本模块），无需等组件挂载。
+// 模块被 import 时即尝试连接（App 启动会加载本模块）。
 bootstrap()

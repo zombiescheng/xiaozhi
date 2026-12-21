@@ -12,7 +12,7 @@ import WeatherView from './views/WeatherView.vue'
 import NewsView from './views/NewsView.vue'
 import TTSView from './views/TTSView.vue'
 import SystemLogsView from './views/SystemLogsView.vue'
-import TextChatView from './views/TextChatView.vue'
+import ChatWidget from './components/ChatWidget.vue'
 
 const nav = [
   { key: 'overview', label: '总览', icon: '◫', comp: OverviewView, adminOnly: true },
@@ -24,7 +24,6 @@ const nav = [
   { key: 'weather', label: '天气与报时', icon: '☼', comp: WeatherView },
   { key: 'news', label: '新闻资讯', icon: '▤', comp: NewsView },
   { key: 'tts', label: '语音合成', icon: '◖', comp: TTSView },
-  { key: 'textchat', label: '文字调试台', icon: '⌨', comp: TextChatView },
   { key: 'syslogs', label: '系统日志', icon: '▤', comp: SystemLogsView },
 ]
 
@@ -42,6 +41,8 @@ function pageFromHash() {
   // 兼容旧书签：原「自定义源管理」已并入「音源与音乐」；原日志菜单已并入「系统日志」
   if (key === 'musicsources') key = 'music'
   if (key === 'llmlogs' || key === 'logs') key = 'syslogs'
+  // 原「文字调试台」已改为全局客服弹窗，旧书签回退到默认页。
+  if (key === 'textchat') key = ''
   return allowedKeys().includes(key) ? key : (isAdmin.value ? 'overview' : 'agents')
 }
 
@@ -144,7 +145,6 @@ onUnmounted(() => {
       </div>
       <nav class="nav">
         <template v-for="(n, i) in visibleNav" :key="n.key">
-          <div v-if="n.key === 'textchat'" class="sec">诊断</div>
           <a
             :class="{ active: current === n.key, future: n.future }"
             @click="select(n.key)"
@@ -193,5 +193,8 @@ onUnmounted(() => {
         </div>
       </div>
     </div>
+
+    <!-- 全局客服弹窗：任意页面右下角图标打开/隐藏 -->
+    <ChatWidget />
   </div>
 </template>

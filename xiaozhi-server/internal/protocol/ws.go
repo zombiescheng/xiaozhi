@@ -106,7 +106,22 @@ func (s *WSServer) handle(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
+	s.serveSession(w, r, deviceID, "", nil, false)
+}
 
+// ServeWebChat 为管理台已登录用户提供对话通道：调用方已完成登录鉴权，
+// 故此处跳过物理设备绑定校验，按登录账号归属会话并使用其默认智能体。
+// 用户无需绑定任何实体设备，也能走完整的 LLM→工具→TTS 后台链路。
+func (s *WSServer) ServeWebChat(w http.ResponseWriter, r *http.Request, ownerID string, ag agent.Agent) {
+	deviceID := "webchat:" + ownerID
+	s.serveSession(w, r, deviceID, ownerID, &ag, true)
+}
+
+// serveSession 建立一条 WS 会话并进入读循环。
+// ownerID 非空时覆盖会话归属（管理台登录用户），否则按 deviceID 解析绑定归属。
+// agentOverride 非空时使用该智能体，否则按 deviceID 解析。
+// webChat 为 true 时不注册到在线设备表，避免把网页会话当真实设备统计。
+func (s *WSServer) serveSession(w http.ResponseWriter, r *http.Request, deviceID, ownerID string, agentOverride *agent.Agent, webChat bool) {
 	conn, err := upgrader.Upgrade(w, r, nil)
 	if err != nil {
 		log.Printf("[ws] 升级失败: %v", err)
@@ -119,7 +134,10 @@ func (s *WSServer) handle(w http.ResponseWriter, r *http.Request) {
 	sess := session.NewContext(deviceID, sid)
 	sess.ClientID = clientID
 	// 按设备解析归属账号，注入会话；后续 LLM/天气/音源都按该账号取独立配置。
-	if s.agents != nil {
+	// 管理台网页会话直接用登录账号归属，不走设备绑定表。
+	if ownerID != "" {
+		sess.SetOwner(ownerID)
+	} else if s.agents != nil {
 		if owner := s.agents.OwnerOf(deviceID); owner != "" {
 			sess.SetOwner(owner)
 		}
@@ -127,7 +145,12 @@ func (s *WSServer) handle(w http.ResponseWriter, r *http.Request) {
 	// 按设备解析智能体（优先显式绑定，否则默认智能体），注入会话快照。
 	// 后续整条对话链路（System Prompt / 音色 / 记忆轮数）都读这份快照。
 	if s.agents != nil {
-		ag := s.agents.ForDevice(deviceID)
+		var ag agent.Agent
+		if agentOverride != nil {
+			ag = *agentOverride
+		} else {
+			ag = s.agents.ForDevice(deviceID)
+		}
 		sess.SetAgent(session.AgentContext{
 			ID: ag.ID, Name: ag.Name, SystemPrompt: ag.SystemPrompt,
 			Greeting: ag.Greeting, Voice: ag.Voice, MemoryTurns: ag.MemoryTurns,
@@ -145,9 +168,11 @@ func (s *WSServer) handle(w http.ResponseWriter, r *http.Request) {
 	}
 	sender := &connSender{conn: conn, devices: s.devices, sid: sid}
 
-	// 注册到在线设备表，供管理台实时查看
-	s.devices.Register(sess)
-	defer s.devices.Unregister(sid)
+	// 注册到在线设备表，供管理台实时查看；网页客服会话不计入真实设备。
+	if !webChat {
+		s.devices.Register(sess)
+		defer s.devices.Unregister(sid)
+	}
 
 	turns := &connectionTurns{pipe: s.pipe.WithSender(sender), sess: sess}
 	defer func() {

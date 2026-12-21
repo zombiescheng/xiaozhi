@@ -278,6 +278,7 @@ func main() {
 
 	// 管理 API（真实运行时数据）
 	adminAPI := admin.New(caps, tools, devices, cfg, settingsPath, "M1/M2").
+		SetWebChatWS(ws).
 		SetHistory(histStore).SetMusic(musicClient, musicStore).SetMusicCalls(callStore).SetLogBuffer(logBuf).
 		SetWeather(weatherHolder, ipLocator, wcfg).
 		SetNews(newsHolder, cfg.News).

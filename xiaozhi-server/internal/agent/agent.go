@@ -383,6 +383,27 @@ func (m *Manager) ForDevice(deviceID string) Agent {
 	return a
 }
 
+// DefaultFor 返回指定账号的默认智能体；无则回退内置默认（admin）。
+// 供管理台「文字对话」这类无物理设备、按登录账号归属的会话使用。
+func (m *Manager) DefaultFor(ownerID string) Agent {
+	fallback := Agent{ID: defaultIDFor(user.AdminID), Name: "小智", OwnerID: user.AdminID}
+	if m == nil || strings.TrimSpace(ownerID) == "" {
+		return fallback
+	}
+	var a Agent
+	var featuresCSV string
+	err := m.db.QueryRow(`SELECT id,owner_id,name,description,system_prompt,greeting,voice,memory_turns,wake_word,
+		llm_channel,tts_engine,features FROM agents WHERE owner_id=? AND is_default=1 LIMIT 1`, ownerID).
+		Scan(&a.ID, &a.OwnerID, &a.Name, &a.Description, &a.SystemPrompt, &a.Greeting, &a.Voice,
+			&a.MemoryTurns, &a.WakeWord, &a.LLMChannel, &a.TTSEngine, &featuresCSV)
+	if err != nil {
+		return fallback
+	}
+	a.IsDefault = true
+	a.Features = parseFeatures(featuresCSV)
+	return a
+}
+
 // OwnerOf 返回设备归属账号；未绑定/异常返回空串。
 func (m *Manager) OwnerOf(deviceID string) string {
 	if m == nil {

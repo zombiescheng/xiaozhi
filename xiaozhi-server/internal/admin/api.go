@@ -41,12 +41,19 @@ type Server struct {
 	newsCfg        config.NewsConfig    // 当前新闻配置
 	activation     *activation.Manager  // 设备自报验证码绑定状态机
 	agents         *agent.Manager       // 智能体管理
+	webChatWS      *protocol.WSServer   // 管理台网页对话通道（免设备绑定，按登录账号归属）
 	users          *user.Manager        // 多账号管理
 	tenant         *tenant.Runtime      // 多租户运行时（按账号隔离 LLM/天气/音源）
 	llmPool        *capability.LLMPool  // 智能体可选 LLM 渠道池（热更新同步）
 	mu             sync.RWMutex         // 保护热更新时对 cfg 的读写
 	startedAt      time.Time
 	phase          string
+}
+
+// SetWebChatWS 注入网页对话通道，供管理台客服弹窗复用 WS 对话链路。
+func (s *Server) SetWebChatWS(ws *protocol.WSServer) *Server {
+	s.webChatWS = ws
+	return s
 }
 
 // SetLogBuffer 注入日志缓冲。
@@ -140,6 +147,24 @@ func (s *Server) Register(mux *http.ServeMux) {
 	// 账号（改密需要登录态，放在保护区内；注册/登录在外层 mux）。
 	mux.HandleFunc("/api/admin/account/password", ChangePasswordHandler(s.users))
 	mux.HandleFunc("/api/admin/account/profile", s.accountProfile)
+	// 网页对话通道：客服弹窗用，走登录鉴权，免设备绑定。
+	mux.HandleFunc("/api/admin/webchat/ws", s.webChat)
+}
+
+// webChat 把管理台登录用户的 WS 连接接入真实对话链路。
+// 会话按登录账号归属，使用该账号默认智能体；浏览器 WS 无法自定义 Device-Id，
+// 因此这条通道跳过物理设备绑定校验，但必须已登录（由 Protect 保证）。
+func (s *Server) webChat(w http.ResponseWriter, r *http.Request) {
+	if s.webChatWS == nil {
+		http.Error(w, "webchat unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	owner := ownerForRequest(r)
+	ag := agent.Agent{}
+	if s.agents != nil {
+		ag = s.agents.DefaultFor(owner)
+	}
+	s.webChatWS.ServeWebChat(w, r, owner, ag)
 }
 
 // SetUsers / SetTenant 注入多账号与租户运行时。
