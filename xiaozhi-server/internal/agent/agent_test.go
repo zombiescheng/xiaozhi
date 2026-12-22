@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/local/xiaozhi-server/internal/activation"
 	"github.com/local/xiaozhi-server/internal/store"
 	"github.com/local/xiaozhi-server/internal/user"
 )
@@ -390,5 +391,35 @@ func TestDedupeDefaultAndSearchByDevice(t *testing.T) {
 	}
 	if gone, _ := m.ListPage(testOwner, ListQuery{Keyword: "AA:BB:CC:DD:EE:01"}); gone.Total != 0 {
 		t.Fatalf("解绑后设备 ID 不应命中: %+v", gone.Items)
+	}
+}
+
+// 系统内置虚拟设备（客服对话挂靠）不参与智能体绑定与设备统计。
+func TestVirtualDeviceExcluded(t *testing.T) {
+	m := newTestManager(t)
+	vid := activation.VirtualDeviceID(testOwner)
+	if _, err := m.db.Exec(`INSERT INTO device_bindings(device_id,owner_id,status) VALUES(?,?,'bound')`, vid, testOwner); err != nil {
+		t.Fatal(err)
+	}
+	ownDevice(m, "DEV-REAL")
+	if err := m.BindToDefault(testOwner, vid); err == nil {
+		t.Fatal("虚拟设备不应绑定到默认智能体")
+	}
+	if err := m.Bind(testOwner, defaultIDFor(testOwner), []string{vid}); err == nil {
+		t.Fatal("虚拟设备不应允许手动绑定到智能体")
+	}
+	if err := m.BindToDefault(testOwner, "DEV-REAL"); err != nil {
+		t.Fatal(err)
+	}
+	res, err := m.ListPage(testOwner, ListQuery{Page: 1, PageSize: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Summary.AssignedDevices != 1 || res.Summary.FreeDevices != 0 {
+		t.Fatalf("虚拟设备不应计入设备统计: %+v", res.Summary)
+	}
+	def, _ := m.Get(testOwner, defaultIDFor(testOwner))
+	if len(def.Devices) != 1 || def.Devices[0] != "DEV-REAL" {
+		t.Fatalf("虚拟设备不应出现在智能体设备列表: %+v", def.Devices)
 	}
 }

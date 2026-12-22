@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/local/xiaozhi-server/internal/activation"
 	"github.com/local/xiaozhi-server/internal/store"
 	"github.com/local/xiaozhi-server/internal/user"
 )
@@ -112,7 +113,8 @@ type ListResult struct {
 }
 
 // boundDeviceJoin 只统计仍归属该账号且处于绑定状态的设备，避免账号解绑后的陈旧分配残留。
-const boundDeviceJoin = `JOIN device_bindings b ON b.device_id=d.device_id AND b.owner_id=d.owner_id AND b.status='bound'`
+// 同时排除系统内置虚拟设备（客服对话挂靠设备，不参与智能体分配与统计）。
+const boundDeviceJoin = `JOIN device_bindings b ON b.device_id=d.device_id AND b.owner_id=d.owner_id AND b.status='bound' AND b.device_id NOT LIKE 'webchat:%'`
 
 // List 返回某账号全部智能体（默认优先，创建时间倒序）。
 func (m *Manager) List(ownerID string) ([]Agent, error) {
@@ -244,7 +246,7 @@ func (m *Manager) summary(ownerID string) (Summary, error) {
 	}
 	_ = m.db.QueryRow("SELECT id, name FROM agents WHERE owner_id=? AND is_default=1 LIMIT 1", ownerID).Scan(&s.DefaultID, &s.DefaultName)
 	var bound int
-	if err := m.db.QueryRow("SELECT COUNT(*) FROM device_bindings WHERE owner_id=? AND status='bound'", ownerID).Scan(&bound); err != nil {
+	if err := m.db.QueryRow("SELECT COUNT(*) FROM device_bindings WHERE owner_id=? AND status='bound' AND device_id NOT LIKE 'webchat:%'", ownerID).Scan(&bound); err != nil {
 		return s, fmt.Errorf("统计账号设备: %w", err)
 	}
 	var assigned int
@@ -473,6 +475,10 @@ func (m *Manager) Bind(ownerID, agentID string, deviceIDs []string) error {
 		if dev == "" {
 			continue
 		}
+		if activation.IsVirtualDevice(dev) {
+			tx.Rollback()
+			return errors.New("虚拟设备为系统内置，不可绑定到智能体")
+		}
 		// 只允许绑定归属本账号的设备。
 		var owned int
 		if err := tx.QueryRow("SELECT COUNT(*) FROM device_bindings WHERE device_id=? AND owner_id=?", dev, ownerID).Scan(&owned); err != nil || owned == 0 {
@@ -501,6 +507,9 @@ func (m *Manager) BindToDefault(ownerID, deviceID string) error {
 	deviceID = strings.TrimSpace(deviceID)
 	if deviceID == "" {
 		return errors.New("设备 ID 不能为空")
+	}
+	if activation.IsVirtualDevice(deviceID) {
+		return errors.New("虚拟设备为系统内置，不可绑定到智能体")
 	}
 	if ownerID == "" {
 		ownerID = user.AdminID

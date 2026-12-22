@@ -1,5 +1,5 @@
 <script setup>
-import { ref, onMounted, onUnmounted } from 'vue'
+import { computed, ref, onMounted, onUnmounted } from 'vue'
 import { api } from '../api'
 
 const records = ref([])
@@ -12,6 +12,32 @@ const offset = ref(0)
 const loading = ref(false)
 const clearConfirm = ref(false)
 const msg = ref('')
+const activationDevices = ref([])
+
+function isVirtual(id) {
+  return typeof id === 'string' && id.startsWith('webchat:')
+}
+function deviceLabel(id) {
+  if (!id) return '未知设备'
+  if (isVirtual(id)) return '虚拟设备（客服对话）'
+  return id
+}
+// 设备下拉：以设备管理中的设备为准（含内置虚拟设备），并补充历史记录里已不存在的设备。
+const deviceOptions = computed(() => {
+  const seen = new Set()
+  const out = []
+  for (const d of activationDevices.value) {
+    if (!d.device_id || seen.has(d.device_id)) continue
+    seen.add(d.device_id)
+    out.push({ id: d.device_id, virtual: !!d.virtual || isVirtual(d.device_id), label: deviceLabel(d.device_id) })
+  }
+  for (const id of stats.value.devices || []) {
+    if (!id || seen.has(id)) continue
+    seen.add(id)
+    out.push({ id, virtual: isVirtual(id), label: deviceLabel(id) })
+  }
+  return out
+})
 
 async function load() {
   loading.value = true
@@ -22,10 +48,15 @@ async function load() {
     })
     if (keyword.value.trim()) params.set('keyword', keyword.value.trim())
     if (deviceFilter.value) params.set('device_id', deviceFilter.value)
-    const [list, st] = await Promise.all([api.history(params.toString()), api.historyStats()])
+    const [list, st, act] = await Promise.all([
+      api.history(params.toString()),
+      api.historyStats(),
+      api.activation().catch(() => null),
+    ])
     records.value = list.records || []
     total.value = list.total || 0
     stats.value = st
+    if (act && act.devices) activationDevices.value = act.devices
   } catch (e) {
     msg.value = '加载失败：' + e.message
   } finally {
@@ -119,7 +150,7 @@ onUnmounted(() => {
         <input v-model="keyword" @keyup.enter="search" placeholder="搜索对话内容…" class="input" />
         <select v-model="deviceFilter" @change="search" class="input">
           <option value="">全部设备</option>
-          <option v-for="d in (stats.devices || [])" :key="d" :value="d">{{ d }}</option>
+          <option v-for="d in deviceOptions" :key="d.id" :value="d.id">{{ d.label }}</option>
         </select>
         <button class="btn" @click="search">搜索</button>
         <button class="btn ghost" @click="load">刷新</button>
@@ -143,7 +174,7 @@ onUnmounted(() => {
         <div v-for="r in records" :key="r.id" class="record">
           <div class="rec-head">
             <span class="rec-time">{{ fmtTime(r.time) }}</span>
-            <span class="pill on">{{ r.device_id || '未知设备' }}</span>
+            <span class="pill on" :class="{ virtual: isVirtual(r.device_id) }">{{ deviceLabel(r.device_id) }}</span>
             <span v-if="r.speaker_id" class="pill">{{ r.speaker_id }}</span>
             <span v-if="r.interrupted" class="pill warn">已打断</span>
             <span class="rec-latency">{{ fmtLatency(r.latency_ms) }}</span>
@@ -191,6 +222,7 @@ onUnmounted(() => {
 .rec-head { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; flex-wrap: wrap; }
 .rec-time { font-family: "SF Mono", Consolas, monospace; font-size: 12px; color: var(--muted); }
 .rec-latency { margin-left: auto; font-size: 11.5px; color: #9ca3af; font-family: "SF Mono", Consolas, monospace; }
+.rec-head .pill.virtual { background: #f5f3ff; color: #6d28d9; }
 .turn { display: flex; align-items: flex-start; gap: 9px; margin-bottom: 7px; }
 .who { flex: 0 0 24px; height: 24px; border-radius: 7px; display: flex; align-items: center; justify-content: center; font-size: 11px; font-weight: 700; color: #fff; }
 .who.user { background: #64748b; }

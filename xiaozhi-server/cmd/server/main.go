@@ -252,6 +252,17 @@ func main() {
 	// ---------- 设备自报验证码绑定（强制开启，所有设备必须先绑定） ----------
 	activationMgr := activation.New(db, cfg.Activation.Message)
 	log.Printf("设备自报验证码绑定: 强制开启（提示: %s）", cfg.Activation.Message)
+	// 为所有已有账号补齐系统内置虚拟设备（客服对话挂靠设备，不可删除）。
+	if err := activationMgr.EnsureVirtual(user.AdminID); err != nil {
+		log.Printf("虚拟设备初始化失败: %v", err)
+	}
+	if allUsers, e := users.List(); e == nil {
+		for _, u := range allUsers {
+			if err := activationMgr.EnsureVirtual(u.ID); err != nil {
+				log.Printf("账号 %s 虚拟设备初始化失败: %v", u.ID, err)
+			}
+		}
+	}
 
 	// ---------- 智能体管理（角色 / System Prompt / 音色 / 设备绑定） ----------
 	agentMgr := agent.New(db)
@@ -303,6 +314,9 @@ func main() {
 
 	// 新账号初始化：默认智能体 + 从全局配置复制一份私有 LLM/音源/天气配置。
 	onRegister := func(userID string) error {
+		if e := activationMgr.EnsureVirtual(userID); e != nil {
+			return e
+		}
 		if e := agentMgr.EnsureDefault(userID); e != nil {
 			return e
 		}

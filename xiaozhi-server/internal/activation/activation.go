@@ -34,6 +34,27 @@ const (
 	StatusBound   = "bound"   // 已绑定
 )
 
+// 虚拟设备：系统内置、每个账号一个，用于承载管理台客服弹窗产生的对话记录。
+// 设备 ID 复用历史 webchat 会话的命名（webchat:<owner>），旧客服对话记录可无缝归属。
+const (
+	VirtualDevicePrefix = "webchat:"
+	virtualBoard        = "系统虚拟设备"
+	virtualAppVersion   = "内置"
+)
+
+// VirtualDeviceID 返回账号的虚拟设备 ID（客服对话挂靠设备）。
+func VirtualDeviceID(ownerID string) string {
+	if ownerID == "" {
+		ownerID = "admin"
+	}
+	return VirtualDevicePrefix + ownerID
+}
+
+// IsVirtualDevice 判断设备 ID 是否为系统内置虚拟设备。
+func IsVirtualDevice(deviceID string) bool {
+	return strings.HasPrefix(strings.TrimSpace(deviceID), VirtualDevicePrefix)
+}
+
 // Device 管理台展示的设备绑定记录。
 type Device struct {
 	DeviceID    string `json:"device_id"`
@@ -49,6 +70,7 @@ type Device struct {
 	Board       string `json:"board,omitempty"`
 	AppVersion  string `json:"app_version,omitempty"`
 	CodeExpired bool   `json:"code_expired"`
+	Virtual     bool   `json:"virtual,omitempty"` // 系统内置虚拟设备（客服对话挂靠，不可解绑/删除）
 }
 
 // Report 设备报到上报的信息。
@@ -80,10 +102,39 @@ func New(db *store.DB, message string) *Manager {
 // Message 返回下发给设备的提示文字。
 func (m *Manager) Message() string { return m.message }
 
+// EnsureVirtual 确保账号存在内置虚拟设备（幂等）。
+// 虚拟设备固定为已绑定状态，归属该账号，用于承载管理台「客服」弹窗的对话记录；
+// 不允许解绑、删除或重新报到（见 Unbind/Delete/EnsurePending）。
+func (m *Manager) EnsureVirtual(ownerID string) error {
+	if ownerID == "" {
+		ownerID = "admin"
+	}
+	id := VirtualDeviceID(ownerID)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	now := time.Now().Format(time.RFC3339)
+	_, err := m.db.Exec(`INSERT INTO device_bindings
+		(device_id, owner_id, client_id, code, challenge, status, created_at, updated_at, bound_at, last_seen, ua, board, app_version)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
+		ON CONFLICT(device_id) DO UPDATE SET
+			owner_id=excluded.owner_id, status=excluded.status, board=excluded.board,
+			app_version=excluded.app_version, bound_at=COALESCE(device_bindings.bound_at, excluded.bound_at)`,
+		id, ownerID, "", "", "", StatusBound, now, now, now, "", "", virtualBoard, virtualAppVersion)
+	if err != nil {
+		return fmt.Errorf("初始化虚拟设备: %w", err)
+	}
+	return nil
+}
+
 // IsBound 判断设备是否已绑定。无 Device-Id 的设备无法归属绑定，按官方约定放行。
 func (m *Manager) IsBound(deviceID string) bool {
 	if deviceID == "" {
 		return true
+	}
+	if IsVirtualDevice(deviceID) {
+		// 系统保留的虚拟设备 ID（webchat:<owner>）仅供管理台客服通道使用，
+		// 不允许物理设备拿来报到或接入（否则会绕过验证码绑定）。
+		return false
 	}
 	var status string
 	err := m.db.QueryRow("SELECT status FROM device_bindings WHERE device_id=?", deviceID).Scan(&status)
@@ -106,7 +157,7 @@ func (m *Manager) OwnerOf(deviceID string) string {
 // 供 WebSocket 握手等接入控制使用，杜绝客户端去掉 Device-Id 绕过绑定。
 func (m *Manager) IsBoundStrict(deviceID string) bool {
 	deviceID = strings.TrimSpace(deviceID)
-	if deviceID == "" {
+	if deviceID == "" || IsVirtualDevice(deviceID) {
 		return false
 	}
 	return m.IsBound(deviceID)
@@ -121,6 +172,10 @@ func (m *Manager) EnsurePending(rep Report) (code, challenge string, err error) 
 	if rep.DeviceID == "" {
 		// 无 Device-Id 的设备无法稳定归属，按官方约定跳过激活。
 		return "", "", nil
+	}
+	if IsVirtualDevice(rep.DeviceID) {
+		// 虚拟设备 ID 为系统保留，不接受真实设备报到覆盖。
+		return "", "", errors.New("该设备 ID 为系统保留")
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -224,6 +279,9 @@ func (m *Manager) BindByCode(code, ownerID string) (string, error) {
 // Unbind 解绑设备（重新进入待激活状态，会轮换新验证码）。
 // ownerID 非空时只解绑归属该账号的设备。解绑后 owner_id 清空，回到待认领状态。
 func (m *Manager) Unbind(deviceID, ownerID string) error {
+	if IsVirtualDevice(deviceID) {
+		return errors.New("虚拟设备为系统内置，不可解绑")
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	code, err := genCode()
@@ -261,6 +319,9 @@ func (m *Manager) Delete(deviceID, ownerID string) error {
 	if deviceID == "" {
 		return errors.New("设备 ID 不能为空")
 	}
+	if IsVirtualDevice(deviceID) {
+		return errors.New("虚拟设备为系统内置，不可删除")
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	var res sql.Result
@@ -293,7 +354,8 @@ func (m *Manager) List(ownerID string) ([]Device, error) {
 		query += ` WHERE owner_id=? OR (owner_id='' AND status=?)`
 		args = append(args, ownerID, StatusPending)
 	}
-	query += ` ORDER BY (status='pending') DESC, last_seen DESC`
+	// 排序：待绑定优先；已绑定中虚拟设备排在真实设备之前（系统默认、固定展示）；其余按最近报到倒序。
+	query += ` ORDER BY (status='pending') DESC, (device_id LIKE 'webchat:%') DESC, last_seen DESC`
 	rows, err := m.db.Query(query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("查询设备列表: %w", err)
@@ -315,6 +377,7 @@ func (m *Manager) List(ownerID string) ([]Device, error) {
 			}
 		}
 		d.Code = ""
+		d.Virtual = IsVirtualDevice(d.DeviceID)
 		out = append(out, d)
 	}
 	return out, rows.Err()

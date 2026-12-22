@@ -128,7 +128,7 @@ async function refreshMeta() {
       api.agentDeviceMap(),
       api.agents('page=1&page_size=1'),
     ])
-    boundDevices.value = (act.devices || []).filter((d) => d.status === 'bound')
+    boundDevices.value = (act.devices || []).filter((d) => d.status === 'bound' && !d.virtual)
     deviceMap.value = dm.map || {}
     if (meta && meta.ok !== false) {
       agentNames.value = meta.agent_names || agentNames.value
@@ -293,7 +293,7 @@ async function enterDetail(id) {
     editingIsDefault.value = !!ag.is_default
     initialDevices.value = (ag.devices || []).slice()
     selectedDevices.value = (ag.devices || []).slice()
-    boundDevices.value = (act.devices || []).filter((x) => x.status === 'bound')
+    boundDevices.value = (act.devices || []).filter((x) => x.status === 'bound' && !x.virtual)
     deviceMap.value = dm.map || {}
   } catch (e) {
     if (route.value.name === 'detail' && route.value.id === id) {

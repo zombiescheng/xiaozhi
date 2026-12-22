@@ -138,3 +138,59 @@ func TestPersistence(t *testing.T) {
 		t.Fatalf("重启后设备记录丢失: %+v", list)
 	}
 }
+
+// 系统内置虚拟设备：每个账号一个，客服对话挂靠；不可解绑、删除或被设备报到覆盖。
+func TestVirtualDevice(t *testing.T) {
+	m := newTestManager(t)
+	if err := m.EnsureVirtual("admin"); err != nil {
+		t.Fatal(err)
+	}
+	id := VirtualDeviceID("admin")
+	if id != "webchat:admin" || !IsVirtualDevice(id) || IsVirtualDevice("AA:BB:CC") {
+		t.Fatalf("虚拟设备 ID 规则异常: %q", id)
+	}
+	if got := VirtualDeviceID(""); got != "webchat:admin" {
+		t.Fatalf("空 owner 应回退 admin: %q", got)
+	}
+	// 幂等
+	if err := m.EnsureVirtual("admin"); err != nil {
+		t.Fatalf("重复初始化失败: %v", err)
+	}
+	if m.IsBound(id) || m.IsBoundStrict(id) {
+		t.Fatal("虚拟设备 ID 不应被当作可接入的真实设备")
+	}
+	if m.OwnerOf(id) != "admin" {
+		t.Fatalf("虚拟设备归属异常: %q", m.OwnerOf(id))
+	}
+	// 列表包含虚拟设备并带 virtual 标记
+	list, err := m.List("admin")
+	if err != nil || len(list) != 1 || list[0].DeviceID != id || !list[0].Virtual || list[0].Status != StatusBound {
+		t.Fatalf("列表应包含虚拟设备: %+v err=%v", list, err)
+	}
+	if err := m.Unbind(id, "admin"); err == nil {
+		t.Fatal("虚拟设备不应允许解绑")
+	}
+	if err := m.Delete(id, "admin"); err == nil {
+		t.Fatal("虚拟设备不应允许删除")
+	}
+	if _, _, err := m.EnsurePending(Report{DeviceID: id}); err == nil {
+		t.Fatal("虚拟设备 ID 不应接受设备报到")
+	}
+	// 其他账号的虚拟设备互不影响
+	if err := m.EnsureVirtual("u_other"); err != nil {
+		t.Fatal(err)
+	}
+	if id2 := VirtualDeviceID("u_other"); id2 == id || m.OwnerOf(id2) != "u_other" {
+		t.Fatalf("账号虚拟设备异常: %q owner=%q", id2, m.OwnerOf(id2))
+	}
+	// 排序：待绑定在前，其次虚拟设备，最后真实已绑定设备。
+	code, _, _ := m.EnsurePending(Report{DeviceID: "DEV-REAL"})
+	if _, err := m.BindByCode(code, "admin"); err != nil {
+		t.Fatal(err)
+	}
+	_, _, _ = m.EnsurePending(Report{DeviceID: "DEV-WAIT"})
+	ordered, _ := m.List("admin")
+	if len(ordered) != 3 || ordered[0].DeviceID != "DEV-WAIT" || ordered[1].DeviceID != id || ordered[2].DeviceID != "DEV-REAL" {
+		t.Fatalf("排序异常: %+v", ordered)
+	}
+}

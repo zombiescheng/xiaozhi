@@ -166,6 +166,7 @@ function fmtRel(ts) {
   return fmtShort(ts)
 }
 function eventsOf(d) {
+  if (d.virtual) return [{ label: '系统内置虚拟设备', at: d.created_at || d.bound_at }]
   const ev = []
   if (d.created_at) ev.push({ label: '首次报到', at: d.created_at })
   if (d.bound_at) ev.push({ label: '完成绑定（验证码 6 位）', at: d.bound_at })
@@ -421,15 +422,24 @@ onUnmounted(() => {
             </td>
           </tr>
           <template v-else>
-            <tr v-for="d in paged" :key="d.device_id" :class="{ wait: effectiveStatus(d) !== 'bound' }">
+            <tr v-for="d in paged" :key="d.device_id" :class="{ wait: effectiveStatus(d) !== 'bound', virtual: d.virtual }">
               <td>
                 <div class="dv-dev-cell">
-                  <div class="dv-dev-ic" :class="{ wait: effectiveStatus(d) !== 'bound' }">{{ effectiveStatus(d) === 'bound' ? '▣' : '◌' }}</div>
+                  <div class="dv-dev-ic" :class="{ wait: effectiveStatus(d) !== 'bound', virtual: d.virtual }">{{ d.virtual ? '☁' : (effectiveStatus(d) === 'bound' ? '▣' : '◌') }}</div>
                   <div class="dv-dev-txt">
-                    <div class="dv-dev-id">{{ d.device_id }}</div>
+                    <div class="dv-dev-id">
+                      {{ d.virtual ? '虚拟设备（客服对话）' : d.device_id }}
+                      <span v-if="d.virtual" class="dv-pill violet">虚拟</span>
+                    </div>
                     <div class="dv-dev-sub">
-                      <span class="mono">{{ d.client_id ? d.client_id.slice(0, 8) + '…' : '—' }}</span>
-                      <span v-if="d.ua" class="cid">{{ d.ua }}</span>
+                      <template v-if="d.virtual">
+                        <span class="mono">{{ d.device_id }}</span>
+                        <span class="cid">系统内置 · 客服弹窗对话记录挂靠此设备</span>
+                      </template>
+                      <template v-else>
+                        <span class="mono">{{ d.client_id ? d.client_id.slice(0, 8) + '…' : '—' }}</span>
+                        <span v-if="d.ua" class="cid">{{ d.ua }}</span>
+                      </template>
                     </div>
                   </div>
                 </div>
@@ -450,8 +460,13 @@ onUnmounted(() => {
               <td><div class="dv-cfg"><b>{{ fmtRel(d.last_seen) }}</b><span>{{ fmtShort(d.last_seen) }}</span></div></td>
               <td class="dv-op-cell">
                 <button class="dv-link" type="button" @click="openDetail(d)">详情</button>
-                <button v-if="d.status === 'bound'" class="dv-link" type="button" @click="openUnbind(d)">解绑</button>
-                <button class="dv-link danger" type="button" @click="openDelete(d)">删除</button>
+                <template v-if="d.virtual">
+                  <span class="dv-ro">系统内置 · 不可删除</span>
+                </template>
+                <template v-else>
+                  <button v-if="d.status === 'bound'" class="dv-link" type="button" @click="openUnbind(d)">解绑</button>
+                  <button class="dv-link danger" type="button" @click="openDelete(d)">删除</button>
+                </template>
               </td>
             </tr>
           </template>
@@ -525,11 +540,15 @@ onUnmounted(() => {
         </div>
         <div class="dv-modal-body">
           <div class="dv-detail-top">
-            <span class="dv-dev-id">{{ targetDevice.device_id }}</span>
+            <span class="dv-dev-id">{{ targetDevice.virtual ? '虚拟设备（客服对话）· ' + targetDevice.device_id : targetDevice.device_id }}</span>
             <button class="dv-mini" type="button" @click="copyText(targetDevice.device_id, '已复制设备 ID')">复制 ID</button>
             <span v-if="targetDevice.status === 'bound'" class="dv-pill on">● 已绑定</span>
             <span v-else-if="targetDevice.code_expired" class="dv-pill off">验证码过期</span>
             <span v-else class="dv-pill wait">● 待绑定</span>
+            <span v-if="targetDevice.virtual" class="dv-pill violet">虚拟</span>
+          </div>
+          <div v-if="targetDevice.virtual" class="dv-virtual-note">
+            虚拟设备为系统内置，用于承载管理台「客服」弹窗产生的对话记录；不可解绑或删除，客服会话始终使用当前默认智能体「{{ defaultAgentName }}」。
           </div>
           <div class="dv-kv-grid">
             <div class="kv full"><div class="k">Client-Id</div><div class="v mono">{{ targetDevice.client_id || '—' }}</div></div>
@@ -539,7 +558,7 @@ onUnmounted(() => {
               <div v-else class="v">
                 <span class="dv-pill blue">{{ agentLabel(targetDevice) }}</span>
                 <span v-if="isDefaultBinding(targetDevice)" class="dv-small" style="margin-left: 4px">默认智能体</span>
-                <div class="dv-small" style="margin-top: 3px">可在「智能体管理」调整归属；已绑定到其他智能体的设备需先解绑</div>
+                <div class="dv-small" style="margin-top: 3px">{{ targetDevice.virtual ? '客服对话始终使用当前默认智能体' : '可在「智能体管理」调整归属；已绑定到其他智能体的设备需先解绑' }}</div>
               </div>
             </div>
             <div class="kv"><div class="k">板型</div><div class="v">{{ targetDevice.board || '—' }}</div></div>
@@ -559,7 +578,7 @@ onUnmounted(() => {
         </div>
         <div class="dv-modal-foot">
           <span class="grow"></span>
-          <span class="tip">{{ targetDevice.status === 'bound' ? '解绑后需重新验证码绑定' : '验证码 10 分钟有效，过期请重启设备重新报到' }}</span>
+          <span class="tip">{{ targetDevice.virtual ? '系统内置虚拟设备，不可解绑或删除' : (targetDevice.status === 'bound' ? '解绑后需重新验证码绑定' : '验证码 10 分钟有效，过期请重启设备重新报到') }}</span>
           <button class="dv-btn" type="button" @click="closeModal">关闭</button>
         </div>
       </div>
@@ -795,6 +814,10 @@ table.dv-table { width: 100%; border-collapse: collapse; font-size: 13px; table-
 .dv-code-box.err:focus { border-color: #f87171; box-shadow: 0 0 0 3px rgba(239, 68, 68, .12); }
 .dv-code-box:disabled { opacity: .6; cursor: not-allowed; }
 .dv-bind-err { color: var(--err); font-size: 12px; min-height: 18px; margin-top: 4px; }
+.dv-virtual-note { background: #f5f3ff; border: 1px solid #ddd6fe; color: #5b21b6; border-radius: 8px; padding: 9px 11px; font-size: 12px; line-height: 1.6; margin-bottom: 12px; }
+.dv-ro { font-size: 11.5px; color: var(--muted); }
+.dv-dev-ic.virtual { background: #f5f3ff; color: #6d28d9; }
+.dv-pill.violet { background: #f5f3ff; color: #6d28d9; }
 .dv-hint { font-size: 11.5px; color: var(--muted); line-height: 1.6; margin-top: 10px; }
 
 /* 详情弹窗 */

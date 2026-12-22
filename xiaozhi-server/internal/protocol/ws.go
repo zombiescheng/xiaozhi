@@ -113,7 +113,11 @@ func (s *WSServer) handle(w http.ResponseWriter, r *http.Request) {
 // 故此处跳过物理设备绑定校验，按登录账号归属会话并使用其默认智能体。
 // 用户无需绑定任何实体设备，也能走完整的 LLM→工具→TTS 后台链路。
 func (s *WSServer) ServeWebChat(w http.ResponseWriter, r *http.Request, ownerID string, ag agent.Agent) {
-	deviceID := "webchat:" + ownerID
+	// 客服对话统一挂靠到账号的系统内置虚拟设备，对话记录按该设备归属。
+	deviceID := activation.VirtualDeviceID(ownerID)
+	if s.activation != nil {
+		_ = s.activation.EnsureVirtual(ownerID)
+	}
 	s.serveSession(w, r, deviceID, ownerID, &ag, true)
 }
 
