@@ -51,6 +51,8 @@ export const api = {
   news: () => get('/api/admin/news'),
   newsTest: (data) => post('/api/admin/news/test', data),
   newsSave: (data) => post('/api/admin/news', data),
+  newsSync: () => post('/api/admin/news/sync', {}),
+  newsDiscover: (q) => get('/api/admin/news/discover?q=' + encodeURIComponent(q || '')),
   story: () => get('/api/admin/story'),
   storySave: (data) => post('/api/admin/story', data),
   storyTest: (data) => post('/api/admin/story/test', data),

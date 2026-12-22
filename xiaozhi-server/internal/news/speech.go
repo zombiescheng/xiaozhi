@@ -13,11 +13,15 @@ func BuildSpeech(r *Report, detail Detail) string {
 		return "暂时没有获取到新闻，请稍后再试。"
 	}
 	scope := "最新"
-	if key, ok := NormalizeCategory(r.Category); ok {
-		scope = CategoryName(key)
+	if r.Category != "" {
+		scope = CategoryName(r.Category)
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "以下是%s新闻。", scope)
+	if kw := strings.TrimSpace(r.Keyword); kw != "" {
+		fmt.Fprintf(&b, "以下是关于「%s」的%s新闻。", kw, scope)
+	} else {
+		fmt.Fprintf(&b, "以下是%s新闻。", scope)
+	}
 	for i, a := range r.Articles {
 		title := strings.TrimRight(a.Title, "。！？")
 		fmt.Fprintf(&b, "第%d条，%s。", i+1, title)
@@ -25,17 +29,43 @@ func BuildSpeech(r *Report, detail Detail) string {
 		case DetailFull:
 			if body := cleanBody(a.Content); body != "" {
 				fmt.Fprintf(&b, "%s", endSentence(body))
-			} else if lead := cleanSummary(a.Description); lead != "" {
+			} else if lead := truncateSpeechText(cleanSummary(a.Description), maxSummaryRunes); lead != "" {
 				fmt.Fprintf(&b, "%s", endSentence(lead))
 			}
 		case DetailSummary:
-			if lead := cleanSummary(a.Description); lead != "" {
+			if lead := truncateSpeechText(cleanSummary(a.Description), maxSummaryRunes); lead != "" {
 				fmt.Fprintf(&b, "%s", endSentence(lead))
 			}
 		}
 	}
-	b.WriteString("以上新闻来自中新网。")
+	if src := sourceSummary(r.Articles); src != "" {
+		b.WriteString(src)
+	}
 	return b.String()
+}
+
+// sourceSummary 根据文章实际来源生成署名尾句，如「以上新闻来自中新网·财经、人民网·科技。」
+func sourceSummary(articles []Article) string {
+	seen := make(map[string]bool)
+	names := make([]string, 0, 4)
+	for _, a := range articles {
+		s := strings.TrimSpace(a.Source)
+		if s == "" || seen[s] {
+			continue
+		}
+		seen[s] = true
+		names = append(names, s)
+	}
+	switch len(names) {
+	case 0:
+		return ""
+	case 1:
+		return "以上新闻来自" + names[0] + "。"
+	case 2:
+		return "以上新闻来自" + names[0] + "、" + names[1] + "。"
+	default:
+		return "以上新闻来自" + names[0] + "等" + fmt.Sprintf("%d", len(names)) + "个来源。"
+	}
 }
 
 // reDateline 匹配中新社电头前缀，如「中新社广东东莞12月17日电 (记者 张璐)」。
@@ -51,6 +81,25 @@ func cleanSummary(s string) string {
 	s = strings.TrimSpace(s)
 	s = strings.Trim(s, "　 ")
 	return s
+}
+
+// maxSummaryRunes 单条新闻播报摘要的最大字数：RSS 描述经常是整篇正文，
+// 播报时截到首个完整句子，避免一条新闻念十几秒。
+const maxSummaryRunes = 100
+
+// truncateSpeechText 超长文本在近句末处截断；没有合适断点时硬截并加省略号。
+func truncateSpeechText(s string, max int) string {
+	rs := []rune(s)
+	if max <= 0 || len(rs) <= max {
+		return s
+	}
+	cut := rs[:max]
+	for i := len(cut) - 1; i >= max/2; i-- {
+		if strings.ContainsRune("。！？；!?;", cut[i]) {
+			return strings.TrimSpace(string(cut[:i+1]))
+		}
+	}
+	return strings.TrimRight(string(cut), "，,、：:；; ") + "…"
 }
 
 // endSentence 保证文案以句号结尾，且不出现重复句号。

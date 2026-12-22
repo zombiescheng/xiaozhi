@@ -139,14 +139,22 @@ func main() {
 	weatherHolder := tool.NewProviderHolder(weatherProvider)
 	ipLocator := weather.NewIPLocator(cfg.Weather.DefaultCity)
 
-	// 新闻 provider（中新网 RSS，无需密钥）。构造失败不致命，
-	// 工具始终注册、由 Execute 返回友好提示，避免启动顺序问题。
+	// 新闻 provider（RSS/Atom 订阅源，无需密钥）。构造失败不致命，
+	// 工具始终注册、由 Execute 返回友好提示；后台保存配置后 Swap 即可生效。
 	var newsProvider news.NewsProvider
 	if np, e := news.New(news.Config{
-		Provider: cfg.News.Provider, Categories: cfg.News.Categories,
+		Provider: cfg.News.Provider,
+		Feeds: func() []news.FeedConfig {
+			out := make([]news.FeedConfig, 0, len(cfg.News.Feeds))
+			for _, f := range cfg.News.Feeds {
+				out = append(out, news.FeedConfig{Name: f.Name, URL: f.URL, Category: f.Category})
+			}
+			return out
+		}(),
 		CacheMinutes: cfg.News.CacheMinutes, MaxItems: cfg.News.MaxItems,
 	}); e == nil {
 		newsProvider = np
+		log.Printf("新闻源就绪: rss，%d 个订阅源", len(cfg.News.Feeds))
 	} else {
 		log.Printf("新闻 provider 未就绪（%v）；get_news 将返回未配置提示", e)
 	}

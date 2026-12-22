@@ -96,6 +96,46 @@ func TestUpdateStoryPreservesOtherSections(t *testing.T) {
 	}
 }
 
+func TestUpdateNewsPreservesOtherSectionsAndClearsLegacyFields(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yaml")
+	base := "server:\n  listen_addr: ':8000'\nnews:\n  provider: chinanews\n  categories: []\n  api_key_env: OLD\n  cache_minutes: 10\nstory:\n  provider: rss\n"
+	if err := os.WriteFile(path, []byte(base), 0600); err != nil {
+		t.Fatal(err)
+	}
+	next := NewsConfig{
+		Provider: "rss", CacheMinutes: 15, MaxItems: 6,
+		Feeds: []NewsFeedConfig{
+			{Name: "源A", URL: "https://example.com/a.xml", Category: "财经"},
+			{Name: "源B", URL: "https://example.com/b.xml", Category: "科技"},
+		},
+	}
+	if err := UpdateNews(path, next); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(b)
+	if !strings.Contains(text, "story:") || !strings.Contains(text, "listen_addr: ':8000'") {
+		t.Fatal("其它配置段被破坏")
+	}
+	if strings.Contains(text, "api_key_env") || strings.Contains(text, "categories:") {
+		t.Fatalf("旧字段未清理: %s", text)
+	}
+	c, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.News.Provider != "rss" || c.News.CacheMinutes != 15 || c.News.MaxItems != 6 {
+		t.Fatalf("news 标量字段回读异常: %+v", c.News)
+	}
+	if len(c.News.Feeds) != 2 || c.News.Feeds[0].Name != "源A" || c.News.Feeds[1].Category != "科技" {
+		t.Fatalf("news feeds 回读异常: %+v", c.News.Feeds)
+	}
+}
+
 func TestCheckedInProfilesHaveNoKeys(t *testing.T) {
 	paths, err := filepath.Glob("../../configs/*.yaml")
 	if err != nil || len(paths) == 0 {

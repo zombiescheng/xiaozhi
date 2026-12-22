@@ -20,31 +20,72 @@ func (s *Server) SetNews(holder *tool.NewsHolder, cfg config.NewsConfig) *Server
 	return s
 }
 
-type newsCategoryView struct {
-	Key    string `json:"key"`
-	NameCN string `json:"name_cn"`
-}
-
 type newsView struct {
-	Provider     string             `json:"provider"`
-	Categories   []string           `json:"categories"`
-	CacheMinutes int                `json:"cache_minutes"`
-	MaxItems     int                `json:"max_items"`
-	APIKeyEnv    string             `json:"api_key_env"`
-	APIKey       string             `json:"api_key"`
-	APIKeySet    bool               `json:"api_key_set"`
-	Running      bool               `json:"running"`
-	Providers    []string           `json:"providers"`
-	AllCategories []newsCategoryView `json:"all_categories"`
+	Provider     string                  `json:"provider"`
+	Feeds        []config.NewsFeedConfig `json:"feeds"`
+	CacheMinutes int                     `json:"cache_minutes"`
+	MaxItems     int                     `json:"max_items"`
+	Running      bool                    `json:"running"`
+	Statuses     []news.FeedStatus       `json:"statuses"`
+	Categories   []string                `json:"categories"`
 }
 
 type newsSaveReq struct {
-	Provider     string   `json:"provider"`
-	Categories   []string `json:"categories"`
-	CacheMinutes int      `json:"cache_minutes"`
-	MaxItems     int      `json:"max_items"`
-	APIKey       string   `json:"api_key"` // 留空沿用旧值
-	APIKeyEnv    string   `json:"api_key_env"`
+	Provider     string                  `json:"provider"`
+	Feeds        []config.NewsFeedConfig `json:"feeds"`
+	CacheMinutes int                     `json:"cache_minutes"`
+	MaxItems     int                     `json:"max_items"`
+}
+
+func defaultNewsFeeds() []config.NewsFeedConfig {
+	src := news.DefaultFeedConfigs()
+	out := make([]config.NewsFeedConfig, 0, len(src))
+	for _, f := range src {
+		out = append(out, config.NewsFeedConfig{Name: f.Name, URL: f.URL, Category: f.Category})
+	}
+	return out
+}
+
+func newsConfigToProvider(cfg config.NewsConfig) news.Config {
+	feeds := make([]news.FeedConfig, 0, len(cfg.Feeds))
+	for _, f := range cfg.Feeds {
+		feeds = append(feeds, news.FeedConfig{Name: f.Name, URL: f.URL, Category: f.Category})
+	}
+	return news.Config{
+		Provider: cfg.Provider, Feeds: feeds,
+		CacheMinutes: cfg.CacheMinutes, MaxItems: cfg.MaxItems,
+	}
+}
+
+func normalizeNewsConfig(cfg config.NewsConfig) config.NewsConfig {
+	cfg.Provider = strings.TrimSpace(cfg.Provider)
+	if cfg.Provider == "" || strings.EqualFold(cfg.Provider, "chinanews") {
+		cfg.Provider = "rss"
+	}
+	if cfg.CacheMinutes <= 0 {
+		cfg.CacheMinutes = 10
+	}
+	if cfg.CacheMinutes > 1440 {
+		cfg.CacheMinutes = 1440
+	}
+	if cfg.MaxItems <= 0 {
+		cfg.MaxItems = 8
+	}
+	if cfg.MaxItems > 20 {
+		cfg.MaxItems = 20
+	}
+	feeds := make([]config.NewsFeedConfig, 0, len(cfg.Feeds))
+	for _, f := range cfg.Feeds {
+		u := strings.TrimSpace(f.URL)
+		if u == "" && strings.TrimSpace(f.Name) == "" {
+			continue
+		}
+		feeds = append(feeds, config.NewsFeedConfig{
+			Name: strings.TrimSpace(f.Name), URL: u, Category: strings.TrimSpace(f.Category),
+		})
+	}
+	cfg.Feeds = feeds
+	return cfg
 }
 
 // news 分发 GET（读配置）/ POST（保存并热更新）。
@@ -61,29 +102,29 @@ func (s *Server) news(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) newsGet(w http.ResponseWriter, r *http.Request) {
 	s.mu.RLock()
-	cfg := s.newsCfg
+	cfg := normalizeNewsConfig(s.newsCfg)
 	running := s.newsHolder != nil && s.newsHolder.Get() != nil
+	holder := s.newsHolder
 	s.mu.RUnlock()
 
-	cats := make([]newsCategoryView, 0, len(news.Categories))
-	for _, c := range news.Categories {
-		cats = append(cats, newsCategoryView{Key: c.Key, NameCN: c.NameCN})
+	if len(cfg.Feeds) == 0 {
+		cfg.Feeds = defaultNewsFeeds()
 	}
-	allProviders := []string{"chinanews"}
 	view := newsView{
-		Provider: cfg.Provider, Categories: cfg.Categories,
+		Provider: cfg.Provider, Feeds: cfg.Feeds,
 		CacheMinutes: cfg.CacheMinutes, MaxItems: cfg.MaxItems,
-		APIKeyEnv: cfg.APIKeyEnv, APIKey: maskKey(cfg.APIKey), APIKeySet: cfg.APIKey != "",
-		Running: running, Providers: allProviders, AllCategories: cats,
+		Running: running, Categories: news.Categories,
 	}
-	if view.Provider == "" {
-		view.Provider = "chinanews"
+	view.Statuses = []news.FeedStatus{}
+	if holder != nil {
+		if p := holder.Get(); p != nil {
+			if rep, ok := p.(news.StatusReporter); ok {
+				view.Statuses = rep.Statuses()
+			}
+		}
 	}
-	if view.CacheMinutes <= 0 {
-		view.CacheMinutes = 10
-	}
-	if view.MaxItems <= 0 {
-		view.MaxItems = 8
+	if view.Feeds == nil {
+		view.Feeds = []config.NewsFeedConfig{}
 	}
 	writeJSON(w, view)
 }
@@ -97,43 +138,22 @@ func (s *Server) newsSave(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	cur := s.newsCfg
-	next := config.NewsConfig{
-		Provider:     firstNonEmpty(req.Provider, cur.Provider, "chinanews"),
-		Categories:   req.Categories,
-		CacheMinutes: req.CacheMinutes,
-		MaxItems:     req.MaxItems,
-		APIKeyEnv:    firstNonEmpty(req.APIKeyEnv, cur.APIKeyEnv),
-		APIKey:       cur.APIKey,
-	}
-	if strings.TrimSpace(req.APIKey) != "" {
-		next.APIKey = strings.TrimSpace(req.APIKey)
-	}
-	if next.CacheMinutes <= 0 {
-		next.CacheMinutes = 10
-	}
-	if next.MaxItems <= 0 {
-		next.MaxItems = 8
-	}
-	if next.MaxItems > 20 {
-		next.MaxItems = 20
+	next := normalizeNewsConfig(config.NewsConfig{
+		Provider: req.Provider, Feeds: req.Feeds,
+		CacheMinutes: req.CacheMinutes, MaxItems: req.MaxItems,
+	})
+	if len(next.Feeds) == 0 {
+		writeJSON(w, map[string]any{"ok": false, "error": "至少需要一个 RSS 新闻订阅源"})
+		return
 	}
 
-	// 先用新配置构造 provider，成功才落盘 + 热替换（与 weather/llm 同策略）。
-	p, err := news.New(news.Config{
-		Provider: next.Provider, Categories: next.Categories,
-		CacheMinutes: next.CacheMinutes, MaxItems: next.MaxItems,
-		APIKey: next.APIKey, APIKeyEnv: next.APIKeyEnv,
-	})
+	// 先用新配置构造 provider，成功才落盘 + 热替换（与 story/weather 同策略）。
+	p, err := news.New(newsConfigToProvider(next))
 	if err != nil {
 		writeJSON(w, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
-
-	// 落盘时 api_key 传空会沿用旧值，避免脱敏回显覆盖真实密钥。
-	saved := next
-	saved.APIKey = req.APIKey
-	if err := config.UpdateNews(s.cfgPath, saved); err != nil {
+	if err := config.UpdateNews(s.cfgPath, next); err != nil {
 		writeJSON(w, map[string]any{"ok": false, "error": "保存配置失败: " + err.Error()})
 		return
 	}
@@ -147,7 +167,7 @@ func (s *Server) newsSave(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// newsTest 用当前 provider 真实查询一次，验证数据源与分类配置。
+// newsTest 用当前 provider 真实查询一次，验证订阅源与分类/关键词。
 func (s *Server) newsTest(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -155,20 +175,11 @@ func (s *Server) newsTest(w http.ResponseWriter, r *http.Request) {
 	}
 	var req struct {
 		Category string `json:"category"`
+		Keyword  string `json:"keyword"`
 		Limit    int    `json:"limit"`
 		Detail   string `json:"detail"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&req)
-	cat := strings.TrimSpace(req.Category)
-	if cat == "" {
-		cat = "all"
-	}
-	limit := req.Limit
-	if limit <= 0 || limit > 20 {
-		limit = 5
-	}
-	detail := news.NormalizeDetail(req.Detail)
-
 	var p news.NewsProvider
 	if s.newsHolder != nil {
 		p = s.newsHolder.Get()
@@ -177,9 +188,14 @@ func (s *Server) newsTest(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, map[string]any{"ok": false, "error": "新闻 provider 未就绪，请先在上方保存配置"})
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	limit := req.Limit
+	if limit <= 0 || limit > 20 {
+		limit = 5
+	}
+	detail := news.NormalizeDetail(req.Detail)
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
-	report, err := p.List(ctx, cat, limit)
+	report, err := p.List(ctx, strings.TrimSpace(req.Category), strings.TrimSpace(req.Keyword), limit)
 	if err != nil {
 		writeJSON(w, map[string]any{"ok": false, "error": "查询失败：" + err.Error()})
 		return
@@ -206,7 +222,59 @@ func (s *Server) newsTest(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, map[string]any{
 		"ok": true, "provider": report.Provider, "category": report.Category,
-		"count": len(report.Articles), "titles": titles, "summaries": summaries,
+		"keyword": report.Keyword, "count": len(report.Articles),
+		"articles": report.Articles, "titles": titles, "summaries": summaries,
 		"detail": string(detail), "speech": news.BuildSpeech(report, detail),
 	})
+}
+
+// newsSync 强制刷新全部订阅源，返回每个源的抓取状态。
+func (s *Server) newsSync(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var syncer news.Syncer
+	if s.newsHolder != nil {
+		if p := s.newsHolder.Get(); p != nil {
+			syncer, _ = p.(news.Syncer)
+		}
+	}
+	if syncer == nil {
+		writeJSON(w, map[string]any{"ok": false, "error": "新闻 provider 未就绪"})
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 40*time.Second)
+	defer cancel()
+	statuses, err := syncer.Sync(ctx)
+	if err != nil {
+		writeJSON(w, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	total := 0
+	failed := 0
+	for _, st := range statuses {
+		total += st.Count
+		if st.Error != "" {
+			failed++
+		}
+	}
+	writeJSON(w, map[string]any{"ok": true, "statuses": statuses, "total": total, "failed": failed})
+}
+
+// newsDiscover 返回内置推荐新闻源目录（可按名称/分类/说明筛选）。
+func (s *Server) newsDiscover(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	q := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("q")))
+	all := news.Catalog()
+	results := make([]news.CatalogItem, 0, len(all))
+	for _, it := range all {
+		if q == "" || strings.Contains(strings.ToLower(it.Name+" "+it.Category+" "+it.Description+" "+it.URL), q) {
+			results = append(results, it)
+		}
+	}
+	writeJSON(w, map[string]any{"ok": true, "query": q, "results": results})
 }

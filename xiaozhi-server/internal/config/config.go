@@ -108,15 +108,21 @@ type ActivationConfig struct {
 	TimeoutMS int    `yaml:"timeout_ms"` // 激活下发超时，默认 3000
 }
 
-// NewsConfig 新闻数据源配置。当前实现 chinanews（RSS，无需密钥）；
-// APIKey/APIKeyEnv 为未来的付费聚合源预留，RSS 源忽略。
+// NewsFeedConfig 一条新闻 RSS/Atom 订阅源。Category 是该源的默认分类，
+// 用于按分类筛选与播报。
+type NewsFeedConfig struct {
+	Name     string `yaml:"name" json:"name"`
+	URL      string `yaml:"url" json:"url"`
+	Category string `yaml:"category" json:"category"`
+}
+
+// NewsConfig 新闻数据源配置。当前实现 rss（通用 RSS/Atom 订阅源，无需密钥）；
+// 订阅源在管理台「新闻资讯」页增删，保存后热更新无需重启。
 type NewsConfig struct {
-	Provider     string   `yaml:"provider"`      // chinanews
-	Categories   []string `yaml:"categories"`    // 启用的分类；空=全部内置分类
-	CacheMinutes int      `yaml:"cache_minutes"` // RSS 缓存分钟数，默认 10
-	MaxItems     int      `yaml:"max_items"`     // 单次最多返回条数，默认 8
-	APIKey       string   `yaml:"api_key"`       // 付费源密钥（预留；脱敏存储）
-	APIKeyEnv    string   `yaml:"api_key_env"`   // 付费源密钥环境变量名（预留）
+	Provider     string           `yaml:"provider" json:"provider"`           // rss
+	Feeds        []NewsFeedConfig `yaml:"feeds" json:"feeds"`                 // RSS/Atom 订阅源列表
+	CacheMinutes int              `yaml:"cache_minutes" json:"cache_minutes"` // 订阅源缓存分钟数，默认 10
+	MaxItems     int              `yaml:"max_items" json:"max_items"`         // 单次最多返回条数，默认 8
 }
 
 // WeatherConfig 天气数据源配置（M4，可插拔 provider）。
@@ -582,6 +588,16 @@ func (c *Config) defaults() {
 	if c.Activation.TimeoutMS <= 0 {
 		c.Activation.TimeoutMS = 3000
 	}
+	// 新闻资讯：RSS 订阅源缺省值（订阅源列表为空时由 news 包回退内置默认源）。
+	if strings.TrimSpace(c.News.Provider) == "" || strings.EqualFold(strings.TrimSpace(c.News.Provider), "chinanews") {
+		c.News.Provider = "rss"
+	}
+	if c.News.CacheMinutes <= 0 {
+		c.News.CacheMinutes = 10
+	}
+	if c.News.MaxItems <= 0 {
+		c.News.MaxItems = 8
+	}
 	// 儿童故事：RSS 播客源缺省值。
 	if strings.TrimSpace(c.Story.Provider) == "" {
 		c.Story.Provider = "rss"
@@ -810,28 +826,23 @@ func UpdateNews(path string, n NewsConfig) error {
 		return fmt.Errorf("配置 %s 为空", path)
 	}
 	root := doc.Content[0]
-	newsNode := mapChild(root, "news")
-	if newsNode == nil {
-		newsNode = &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
-		root.Content = append(root.Content,
-			&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "news"}, newsNode)
-	}
+	// 整段重建 news 节点：旧版的 categories / api_key / api_key_env 等字段随之清除。
+	newsNode := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
 	setScalar(newsNode, "provider", n.Provider)
-	// api_key 留空 = 沿用旧值；api_key_env 总是写（非敏感）
-	if strings.TrimSpace(n.APIKey) != "" {
-		setScalar(newsNode, "api_key", n.APIKey)
+	feeds := &yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq"}
+	for _, f := range n.Feeds {
+		item := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
+		setScalar(item, "name", f.Name)
+		setScalar(item, "url", f.URL)
+		setScalar(item, "category", f.Category)
+		feeds.Content = append(feeds.Content, item)
 	}
-	setScalar(newsNode, "api_key_env", n.APIKeyEnv)
-	// categories 数组：空切片写成 []，避免残留旧分类
-	cats := &yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq"}
-	for _, c := range n.Categories {
-		cats.Content = append(cats.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: c})
-	}
-	setNode(newsNode, "categories", cats)
+	setNode(newsNode, "feeds", feeds)
 	setNode(newsNode, "cache_minutes", &yaml.Node{
 		Kind: yaml.ScalarNode, Tag: "!!int", Value: fmt.Sprintf("%d", n.CacheMinutes)})
 	setNode(newsNode, "max_items", &yaml.Node{
 		Kind: yaml.ScalarNode, Tag: "!!int", Value: fmt.Sprintf("%d", n.MaxItems)})
+	setNode(root, "news", newsNode)
 	out, err := yaml.Marshal(&doc)
 	if err != nil {
 		return fmt.Errorf("序列化配置: %w", err)

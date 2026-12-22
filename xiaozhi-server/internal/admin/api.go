@@ -109,6 +109,8 @@ func (s *Server) Register(mux *http.ServeMux) {
 	mux.HandleFunc("/api/admin/weather/cities", s.weatherCities)
 	mux.HandleFunc("/api/admin/news", s.news)
 	mux.HandleFunc("/api/admin/news/test", s.newsTest)
+	mux.HandleFunc("/api/admin/news/sync", s.newsSync)
+	mux.HandleFunc("/api/admin/news/discover", s.newsDiscover)
 	mux.HandleFunc("/api/admin/story", s.story)
 	mux.HandleFunc("/api/admin/story/test", s.storyTest)
 	mux.HandleFunc("/api/admin/story/preview", s.storyPreview)

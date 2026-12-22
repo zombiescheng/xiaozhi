@@ -119,3 +119,85 @@ func TestStoryToolHolderSwapAndUnconfigured(t *testing.T) {
 		t.Fatalf("Swap 后未生效: res=%+v err=%v", res, err)
 	}
 }
+
+func TestStoryToolListThenPick(t *testing.T) {
+	items := []story.Story{
+		{ID: "w1", Title: "做好事的大灰狼", Album: "儿童睡前故事", Category: "童话故事", AudioURL: "https://cdn.example.com/w1.m4a"},
+		{ID: "w2", Title: "大灰狼和小白兔", Album: "儿童睡前故事", Category: "童话故事", AudioURL: "https://cdn.example.com/w2.m4a"},
+		{ID: "w3", Title: "大灰狼的牙齿", Album: "安全故事", Category: "睡前故事", AudioURL: "https://cdn.example.com/w3.m4a"},
+	}
+	mock := &mockStoryProvider{results: map[string][]story.Story{"": items}}
+	store := music.NewStore(30)
+	tl := NewStoryTool(NewStoryHolder(mock), store, "http://h:8000")
+	sess := session.NewContext("d", "sess-list")
+	sess.AddMessage("user", "搜索一下关于大灰狼有哪些故事")
+
+	res, err := tl.Execute(context.Background(), map[string]any{"keyword": "大灰狼"}, sess)
+	if err != nil || res.IsError {
+		t.Fatalf("列表模式不应报错: res=%+v err=%v", res, err)
+	}
+	if _, has := res.Data["play_url"]; has {
+		t.Fatalf("列表模式不应下发 play_url: %+v", res.Data)
+	}
+	if got, _ := res.Data["action"].(string); got != "list" {
+		t.Fatalf("应识别为 list 动作, got %q", got)
+	}
+	if ds, _ := res.Data["direct_speech"].(bool); !ds {
+		t.Errorf("列表应标记 direct_speech")
+	}
+	for _, title := range []string{"做好事的大灰狼", "大灰狼和小白兔", "大灰狼的牙齿"} {
+		if !strings.Contains(res.Content, title) {
+			t.Errorf("列表文案缺少 %q: %s", title, res.Content)
+		}
+	}
+	if !strings.Contains(res.Content, "你想听哪一个") {
+		t.Errorf("列表文案应询问用户选哪个: %s", res.Content)
+	}
+
+	// 下一轮用户说「第二个」→ 播放第二集
+	sess.AddMessage("assistant", res.Content)
+	sess.AddMessage("user", "第二个")
+	res2, err := tl.Execute(context.Background(), map[string]any{"action": "play"}, sess)
+	if err != nil || res2.IsError {
+		t.Fatalf("播放选择不应报错: res=%+v err=%v", res2, err)
+	}
+	if got, _ := res2.Data["title"].(string); got != "大灰狼和小白兔" {
+		t.Fatalf("应按序号选中第二集, got %q", got)
+	}
+	if pu, _ := res2.Data["play_url"].(string); !strings.HasPrefix(pu, "http://h:8000/api/stream/") {
+		t.Fatalf("应生成 play_url, got %q", pu)
+	}
+}
+
+func TestStoryToolExplicitListAndStoryID(t *testing.T) {
+	items := []story.Story{
+		{ID: "a1", Title: "丑小鸭", Album: "童话集", AudioURL: "https://cdn.example.com/a1.m4a"},
+		{ID: "a2", Title: "白雪公主", Album: "童话集", AudioURL: "https://cdn.example.com/a2.m4a"},
+	}
+	mock := &mockStoryProvider{results: map[string][]story.Story{"": items}}
+	store := music.NewStore(30)
+	tl := NewStoryTool(NewStoryHolder(mock), store, "http://h:8000")
+
+	// 模型显式传 action=list
+	res, err := tl.Execute(context.Background(), map[string]any{"action": "list", "keyword": "故事"}, nil)
+	if err != nil || res.IsError {
+		t.Fatalf("显式 list 不应报错: %+v %v", res, err)
+	}
+	if got, _ := res.Data["action"].(string); got != "list" {
+		t.Fatalf("应为 list, got %q", got)
+	}
+	if _, has := res.Data["play_url"]; has {
+		t.Fatalf("list 不应播放")
+	}
+
+	// 列表后直接传 story_id 播放指定一集
+	sess := session.NewContext("d", "sess-id")
+	mock.getResult = &story.Story{ID: "a2", Title: "白雪公主", Album: "童话集", AudioURL: "https://cdn.example.com/a2.m4a"}
+	res2, err := tl.Execute(context.Background(), map[string]any{"story_id": "a2"}, sess)
+	if err != nil || res2.IsError {
+		t.Fatalf("story_id 播放失败: %+v %v", res2, err)
+	}
+	if got, _ := res2.Data["title"].(string); got != "白雪公主" {
+		t.Fatalf("应播放 story_id 对应故事, got %q", got)
+	}
+}

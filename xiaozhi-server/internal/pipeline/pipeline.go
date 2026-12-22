@@ -865,7 +865,8 @@ func (p *Pipeline) run(parent context.Context, sess *session.Context, audioIn []
 	var toolContents []string                // 每个工具的返回文本，给第二轮做完整回灌
 	var broadcastCalls []capability.ToolCall // 首轮模型发起的工具调用，第二轮复用其 id/name
 	var toolCalled bool
-	var toolBroadcastOK bool // 第二轮「工具结果播报」是否真的输出了文本
+	var toolBroadcastOK bool  // 第二轮「工具结果播报」是否真的输出了文本
+	var directSpeech []string // 工具要求原文直接播报（如故事候选列表），不经第二轮模型复述
 	for round := 0; round < 2; round++ {
 		req := capability.ChatRequest{
 			Messages:  messages,
@@ -1001,6 +1002,9 @@ func (p *Pipeline) run(parent context.Context, sess *session.Context, audioIn []
 			} else {
 				callRec.Result = res.Content
 				content = res.Content
+				if ds, _ := res.Data["direct_speech"].(bool); ds {
+					directSpeech = append(directSpeech, content)
+				}
 				// M3: 工具返回 play_url → 通过 mcp 帧下发，让设备播放拉流地址。
 				if playURL, ok := res.Data["play_url"].(string); ok && playURL != "" {
 					// 仍下发 play_url：带音乐固件的设备可以直接拉流（音质更好、能暂停切歌）
@@ -1047,6 +1051,17 @@ func (p *Pipeline) run(parent context.Context, sess *session.Context, audioIn []
 				Content:    content,
 				ToolCallID: call.ID,
 			})
+		}
+		// 工具已给出可直接播报的成稿（如故事候选清单）：跳过第二轮模型润色，
+		// 原文入 TTS，避免模型压缩漏项或改写标题。
+		if len(directSpeech) > 0 {
+			for _, text := range directSpeech {
+				assistantText += text
+				enqueue(text)
+			}
+			flush()
+			toolBroadcastOK = true
+			break
 		}
 		broadcastCalls = calls // 供第二轮做标准 assistant(tool_calls) → tool 回灌
 		log.Printf("[pipeline] 会话 %s 工具调用完成（%d 个），请求模型播报结果", sess.SessionID, len(calls))
