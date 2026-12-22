@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { api } from '../api'
 
 const PAGE_SIZE = 10
@@ -23,7 +23,10 @@ const modal = ref('')
 const targetId = ref('')
 const targetDevice = computed(() => devices.value.find((d) => d.device_id === targetId.value) || null)
 
-const bindCode = ref('')
+const codeDigits = ref(['', '', '', '', '', ''])
+const codeInputs = ref([])
+const bindCode = computed(() => codeDigits.value.join(''))
+const bindReady = computed(() => /^\d{6}$/.test(bindCode.value))
 const bindErr = ref('')
 const binding = ref(false)
 const actionBusy = ref(false)
@@ -178,26 +181,105 @@ function closeModal() {
   if (binding.value || actionBusy.value) return
   modal.value = ''
   targetId.value = ''
-  bindCode.value = ''
-  bindErr.value = ''
+  resetBindCode()
 }
 function openBind() {
-  bindCode.value = ''
-  bindErr.value = ''
+  resetBindCode()
   modal.value = 'bind'
+  nextTick(() => focusCode(0))
 }
 function openDetail(d) { targetId.value = d.device_id; modal.value = 'detail' }
 function openUnbind(d) { targetId.value = d.device_id; modal.value = 'unbind' }
 function openDelete(d) { targetId.value = d.device_id; modal.value = 'delete' }
 
-function sanitizeCode() {
-  bindCode.value = bindCode.value.replace(/\D/g, '').slice(0, 6)
+function resetBindCode() {
+  codeDigits.value = ['', '', '', '', '', '']
+  bindErr.value = ''
+}
+function setCodeRef(i, el) {
+  if (el) codeInputs.value[i] = el
+}
+function focusCode(i) {
+  const el = codeInputs.value[i]
+  if (el) { el.focus(); if (el.select) el.select() }
+}
+// 把 digits 从第 start 位起依次填入 6 个方框，并移动焦点到下一个待输入格。
+function fillDigits(start, digits) {
+  const next = codeDigits.value.slice()
+  let p = start
+  for (const ch of digits) {
+    if (p > 5) break
+    next[p] = ch
+    p++
+  }
+  codeDigits.value = next
   if (bindErr.value) bindErr.value = ''
+  focusCode(p > 5 ? 5 : p)
+}
+function onCodeInput(i, ev) {
+  const digits = (ev.target.value || '').replace(/\D/g, '')
+  if (!digits) {
+    const next = codeDigits.value.slice()
+    next[i] = ''
+    codeDigits.value = next
+    ev.target.value = ''
+    return
+  }
+  // 单格输入：从当前格写入；若浏览器一次写入多个字符（如输入法/自动填充），顺延填入后续格。
+  fillDigits(i, digits)
+}
+function onCodeKeydown(i, ev) {
+  if (ev.key === 'Backspace') {
+    ev.preventDefault()
+    const next = codeDigits.value.slice()
+    if (next[i]) {
+      next[i] = ''
+      focusCode(i)
+    } else if (i > 0) {
+      next[i - 1] = ''
+      focusCode(i - 1)
+    }
+    codeDigits.value = next
+    if (bindErr.value) bindErr.value = ''
+  } else if (ev.key === 'ArrowLeft' && i > 0) {
+    ev.preventDefault()
+    focusCode(i - 1)
+  } else if (ev.key === 'ArrowRight' && i < 5) {
+    ev.preventDefault()
+    focusCode(i + 1)
+  } else if (ev.key === 'Enter') {
+    ev.preventDefault()
+    submitBind()
+  } else if (ev.key === 'Delete') {
+    ev.preventDefault()
+    const next = codeDigits.value.slice()
+    next[i] = ''
+    codeDigits.value = next
+    if (bindErr.value) bindErr.value = ''
+  }
+}
+// 粘贴：完整验证码（≥2 位）自动从第 1 格开始填满；单个数字则填入当前格。
+function onCodePaste(i, ev) {
+  ev.preventDefault()
+  const text = (ev.clipboardData || window.clipboardData)?.getData('text') || ''
+  const digits = text.replace(/\D/g, '').slice(0, 6)
+  if (!digits) return
+  if (digits.length > 1) {
+    codeDigits.value = ['', '', '', '', '', '']
+    fillDigits(0, digits)
+  } else {
+    fillDigits(i, digits)
+  }
 }
 async function submitBind() {
   if (binding.value) return
-  const code = bindCode.value.trim()
-  if (!/^\d{6}$/.test(code)) { bindErr.value = '请输入 6 位数字验证码'; return }
+  const code = bindCode.value
+  if (!/^\d{6}$/.test(code)) {
+    bindErr.value = '请输入 6 位数字验证码'
+    const firstEmpty = codeDigits.value.findIndex((d) => !d)
+    focusCode(firstEmpty < 0 ? 0 : firstEmpty)
+    return
+  }
   binding.value = true
   bindErr.value = ''
   try {
@@ -205,7 +287,7 @@ async function submitBind() {
     if (!r.ok) throw new Error(r.error || '绑定失败')
     const devId = r.device_id || ''
     modal.value = ''
-    bindCode.value = ''
+    resetBindCode()
     keyword.value = ''
     statusFilter.value = 'all'
     agentFilter.value = 'all'
@@ -401,17 +483,26 @@ onUnmounted(() => {
           </div>
           <div class="dv-code-panel">
             <label>验证码</label>
-            <input
-              v-model="bindCode"
-              class="dv-code-input"
-              type="text"
-              maxlength="6"
-              inputmode="numeric"
-              placeholder="输入 6 位数字"
-              autocomplete="off"
-              @input="sanitizeCode"
-              @keyup.enter="submitBind"
-            />
+            <div class="dv-code-boxes" role="group" aria-label="6 位验证码">
+              <input
+                v-for="(d, i) in codeDigits"
+                :key="i"
+                :ref="(el) => setCodeRef(i, el)"
+                class="dv-code-box"
+                :class="{ filled: !!d, err: !!bindErr }"
+                type="text"
+                inputmode="numeric"
+                pattern="[0-9]*"
+                autocomplete="one-time-code"
+                :value="d"
+                :disabled="binding"
+                :aria-label="'验证码第 ' + (i + 1) + ' 位'"
+                @input="onCodeInput(i, $event)"
+                @keydown="onCodeKeydown(i, $event)"
+                @paste="onCodePaste(i, $event)"
+                @focus="$event.target.select()"
+              />
+            </div>
             <div class="dv-bind-err">{{ bindErr }}</div>
           </div>
           <div class="dv-hint">验证码 10 分钟有效；过期后请重启设备重新报到获取新验证码。绑定后默认归属默认智能体，可稍后在「智能体管理」中调整。</div>
@@ -419,7 +510,7 @@ onUnmounted(() => {
         <div class="dv-modal-foot">
           <span class="grow"></span>
           <button class="dv-btn" type="button" @click="closeModal">取消</button>
-          <button class="dv-btn pri" type="button" :disabled="binding || bindCode.trim().length !== 6" @click="submitBind">{{ binding ? '绑定中…' : '确认绑定' }}</button>
+          <button class="dv-btn pri" type="button" :disabled="binding || !bindReady" @click="submitBind">{{ binding ? '绑定中…' : '确认绑定' }}</button>
         </div>
       </div>
     </div>
@@ -690,12 +781,19 @@ table.dv-table { width: 100%; border-collapse: collapse; font-size: 13px; table-
 }
 .dv-code-panel { border: 1px dashed var(--line); border-radius: 10px; padding: 12px 14px; background: #fafbfc; }
 .dv-code-panel label { display: block; font-size: 12px; font-weight: 600; color: #374151; margin-bottom: 6px; }
-.dv-code-input {
-  width: 100%; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; outline: none;
-  font-size: 20px; letter-spacing: 6px; font-weight: 700; text-align: center; font-family: inherit;
-  font-variant-numeric: tabular-nums; background: #fff; color: var(--ink);
+.dv-code-boxes { display: flex; gap: 10px; }
+.dv-code-box {
+  flex: 1 1 0; min-width: 0; height: 54px; width: 100%; padding: 0; border: 1px solid var(--line); border-radius: 10px;
+  outline: none; text-align: center; font-size: 24px; font-weight: 700; color: var(--ink); background: #fff;
+  font-family: inherit; font-variant-numeric: tabular-nums; caret-color: var(--brand);
+  transition: border-color .15s, box-shadow .15s, background .15s;
 }
-.dv-code-input:focus { border-color: #93c5fd; box-shadow: 0 0 0 3px rgba(37, 99, 235, .1); }
+.dv-code-box:hover:not(:disabled) { border-color: #cbd5e1; }
+.dv-code-box:focus { border-color: #93c5fd; box-shadow: 0 0 0 3px rgba(37, 99, 235, .12); }
+.dv-code-box.filled { border-color: #bfdbfe; background: #f8fbff; }
+.dv-code-box.err { border-color: #fca5a5; background: #fffafa; }
+.dv-code-box.err:focus { border-color: #f87171; box-shadow: 0 0 0 3px rgba(239, 68, 68, .12); }
+.dv-code-box:disabled { opacity: .6; cursor: not-allowed; }
 .dv-bind-err { color: var(--err); font-size: 12px; min-height: 18px; margin-top: 4px; }
 .dv-hint { font-size: 11.5px; color: var(--muted); line-height: 1.6; margin-top: 10px; }
 

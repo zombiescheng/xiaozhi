@@ -58,3 +58,5 @@ xiaozhi-server/third_party/
 .DS_Store
 
 /shell
+# 临时文件（截图/浏览器调试目录/本地令牌）
+.tmp-*
