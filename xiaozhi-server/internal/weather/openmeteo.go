@@ -84,7 +84,7 @@ func (o *openMeteo) Search(ctx context.Context, city string) ([]Location, error)
 	if city == "" {
 		return nil, fmt.Errorf("城市名为空")
 	}
-	q := url.Values{"name": {city}, "count": {"3"}, "language": {"zh"}, "format": {"json"}}
+	q := url.Values{"name": {city}, "count": {"6"}, "language": {"zh"}, "format": {"json"}}
 	var data struct {
 		Results []struct {
 			Name      string  `json:"name"`

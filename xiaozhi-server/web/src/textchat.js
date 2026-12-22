@@ -15,7 +15,10 @@ function defaultWS() {
 function loadMessages() {
   try {
     const arr = JSON.parse(localStorage.getItem(MSG_KEY) || '[]')
-    return Array.isArray(arr) ? arr.slice(-MAX_MSGS) : []
+    // 只保留真正的对话轮次；历史遗留的连接/协议日志（system/tool）直接丢弃。
+    return Array.isArray(arr)
+      ? arr.filter((m) => m && (m.role === 'user' || m.role === 'assistant')).slice(-MAX_MSGS)
+      : []
   } catch {
     return []
   }
@@ -25,6 +28,10 @@ export const state = reactive({
   wsBase: defaultWS(),
   connected: false,
   connecting: false,
+  reconnecting: false,
+  authExpired: false,
+  statusNote: '',
+  sessionId: '',
   busy: false,
   messages: loadMessages(),
   stats: { up: 0, down: 0, text: 0, stt: 0, tool: 0 },
@@ -61,12 +68,10 @@ export function push(role, text, tone) {
 
 function scheduleReconnect() {
   if (reconnectTimer || manualClose) return
+  state.reconnecting = true
   reconnectTimer = setTimeout(() => {
     reconnectTimer = null
-    if (!ws) {
-      push('system', `正在重连（间隔 ${Math.round(reconnectDelay / 1000)}s）…`)
-      connect()
-    }
+    if (!ws) connect()
   }, reconnectDelay)
   reconnectDelay = Math.min(reconnectDelay * 2, 15000)
 }
@@ -85,13 +90,16 @@ export function connect() {
   }
   ws = sock
   state.connecting = true
+  state.reconnecting = false
   manualClose = false
 
   sock.onopen = () => {
     state.connected = true
     state.connecting = false
+    state.reconnecting = false
+    state.authExpired = false
+    state.statusNote = ''
     reconnectDelay = 1000
-    push('system', '已连接，发送 hello 握手…')
     sock.send(JSON.stringify({
       type: 'hello', version: 1,
       features: { mcp: true, aec: true },
@@ -105,18 +113,20 @@ export function connect() {
     const interrupted = !manualClose
     state.connected = false
     state.connecting = false
+    state.reconnecting = false
     state.busy = false
+    state.sessionId = ''
     ws = null
     // 未登录（401/403）时不做无意义重连，等用户重新登录后再由 bootstrap 触发。
     if (ev && (ev.code === 1008 || ev.code === 1006) && state.lastError) {
-      push('system', '会话已失效，请重新登录后再使用')
+      state.authExpired = true
+      state.statusNote = '登录已失效，请重新登录'
       return
     }
     if (interrupted) {
-      push('system', '连接中断，将自动重连…')
       scheduleReconnect()
     } else {
-      push('system', '连接已断开')
+      state.statusNote = '连接已断开'
     }
     manualClose = false
   }
@@ -164,7 +174,6 @@ export function abort() {
   state.stats.up++
   state.busy = false
   currentAssistantId = null
-  push('system', '已打断本轮回复')
 }
 
 export function clearLog() {
@@ -183,7 +192,7 @@ function onFrame(data) {
   state.stats.text++
   switch (f.type) {
     case 'hello':
-      push('system', '握手成功 · session=' + (f.session_id || '').slice(0, 8))
+      state.sessionId = f.session_id || ''
       break
     case 'stt':
       state.stats.stt++
@@ -206,7 +215,7 @@ function onFrame(data) {
     case 'pong':
       break
     default:
-      push('system', '收到未处理帧: ' + f.type)
+      break
   }
 }
 
@@ -215,13 +224,9 @@ function handleMCP(payload) {
   let msg
   try { msg = typeof payload === 'string' ? JSON.parse(payload) : payload } catch { return }
   const result = msg.result || {}
-  if (msg.method === 'initialize' || (result.protocolVersion && !msg.id)) {
-    push('system', '服务端探测 MCP: initialize')
-  } else if (result.tools) {
-    push('tool', '设备工具列表: ' + (result.tools.map((t) => t.name).join('、') || '（空）'))
+  if (result.tools) {
+    // 仅记录工具数量供状态展示，不再往对话流里插入协议日志。
     state.stats.tool = result.tools.length
-  } else if (msg.params && msg.params.name) {
-    push('tool', '工具调用请求: ' + msg.params.name)
   }
 }
 

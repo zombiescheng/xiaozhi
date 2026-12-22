@@ -128,7 +128,7 @@ async function refreshMeta() {
       api.agentDeviceMap(),
       api.agents('page=1&page_size=1'),
     ])
-    boundDevices.value = (act.devices || []).filter((d) => d.status === 'bound' && !d.virtual)
+    boundDevices.value = (act.devices || []).filter((d) => d.status === 'bound')
     deviceMap.value = dm.map || {}
     if (meta && meta.ok !== false) {
       agentNames.value = meta.agent_names || agentNames.value
@@ -184,8 +184,14 @@ function moreCount(list, n = 3) {
   return Math.max(0, (list || []).length - n)
 }
 
+function listDevices(a) {
+  const devs = (a.devices || []).slice()
+  // 系统内置虚拟设备不写 agent_devices，隐式归属当前默认智能体，列表里补一枚只读标识。
+  if (a.is_default && virtualDevices.value.length) devs.unshift('虚拟设备（客服对话）')
+  return devs
+}
 function showDevTip(e, a) {
-  const list = a.devices || []
+  const list = listDevices(a)
   if (!list.length) return
   const r = e.currentTarget.getBoundingClientRect()
   const width = 280
@@ -293,7 +299,7 @@ async function enterDetail(id) {
     editingIsDefault.value = !!ag.is_default
     initialDevices.value = (ag.devices || []).slice()
     selectedDevices.value = (ag.devices || []).slice()
-    boundDevices.value = (act.devices || []).filter((x) => x.status === 'bound' && !x.virtual)
+    boundDevices.value = (act.devices || []).filter((x) => x.status === 'bound')
     deviceMap.value = dm.map || {}
   } catch (e) {
     if (route.value.name === 'detail' && route.value.id === id) {
@@ -305,9 +311,12 @@ async function enterDetail(id) {
 }
 
 // ===== 设备选择（严格规则：其他智能体的设备只读，需先解绑）=====
+const virtualDevices = computed(() => boundDevices.value.filter((d) => d.virtual))
+const physicalBoundCount = computed(() => boundDevices.value.filter((d) => !d.virtual).length)
 const selectableDevices = computed(() => {
   const kw = devSearch.value.trim().toLowerCase()
   return boundDevices.value.filter((d) => {
+    if (d.virtual) return false // 系统内置虚拟设备单独只读展示
     const assigned = deviceMap.value[d.device_id]
     if (assigned && assigned !== editingId.value) return false
     if (kw && !deviceMatches(d, kw)) return false
@@ -317,6 +326,7 @@ const selectableDevices = computed(() => {
 const otherDevices = computed(() => {
   const kw = devSearch.value.trim().toLowerCase()
   return boundDevices.value.filter((d) => {
+    if (d.virtual) return false
     const assigned = deviceMap.value[d.device_id]
     if (!assigned || assigned === editingId.value) return false
     if (kw && !deviceMatches(d, kw)) return false
@@ -577,14 +587,14 @@ onUnmounted(() => {
                 </td>
                 <td>
                   <div
-                    v-if="a.devices && a.devices.length"
+                    v-if="listDevices(a).length"
                     class="ag-dev-wrap"
                     @mouseenter="showDevTip($event, a)"
                     @mouseleave="hideDevTip"
                   >
                     <div class="ag-dev-chips">
-                      <span v-for="d in firstDevices(a.devices)" :key="d" class="ag-dev-chip">{{ d }}</span>
-                      <span v-if="moreCount(a.devices)" class="ag-dev-chip more">+{{ moreCount(a.devices) }}</span>
+                      <span v-for="d in firstDevices(listDevices(a))" :key="d" class="ag-dev-chip" :class="{ virtual: d.indexOf('虚拟设备') === 0 }">{{ d }}</span>
+                      <span v-if="moreCount(listDevices(a))" class="ag-dev-chip more">+{{ moreCount(listDevices(a)) }}</span>
                     </div>
                   </div>
                   <span v-else class="dim small">未绑定</span>
@@ -694,6 +704,20 @@ onUnmounted(() => {
                   <div class="dev-search">
                     <input v-model="devSearch" type="text" placeholder="搜索设备 ID / 板型 / 固件…" />
                   </div>
+                  <template v-if="virtualDevices.length">
+                    <div class="dev-group-t">
+                      系统内置设备 <span class="n">{{ virtualDevices.length }}</span>
+                      <span class="hint" style="font-weight: 400">客服对话挂靠，不可解绑或转移</span>
+                    </div>
+                    <label v-for="d in virtualDevices" :key="d.device_id" class="dev-row virtual" title="系统内置虚拟设备，始终归属当前默认智能体">
+                      <input type="checkbox" :checked="editingIsDefault" disabled />
+                      <span class="did">虚拟设备（客服对话）</span>
+                      <span class="dmeta">
+                        <template v-if="editingIsDefault">当前已绑定 · </template>
+                        <template v-else>归属默认智能体「{{ defaultAgentName() }}」 · </template>{{ d.device_id }}
+                      </span>
+                    </label>
+                  </template>
                   <div class="dev-group-t">
                     可绑定设备 <span class="n">{{ selectableDevices.length }}</span>
                     <span class="hint" style="font-weight: 400">未绑定，或已绑定到当前智能体</span>
@@ -707,7 +731,7 @@ onUnmounted(() => {
                       </span>
                     </label>
                     <div v-if="!selectableDevices.length" class="dev-empty">
-                      {{ boundDevices.length ? '没有可绑定的未绑定设备' : '暂无已归属账号的设备，请先到「设备管理」完成验证码绑定' }}
+                      {{ physicalBoundCount ? '没有可绑定的未绑定设备' : '暂无可绑定的实体设备，请先到「设备管理」完成验证码绑定' }}
                     </div>
                   </div>
                   <template v-if="otherDevices.length">
@@ -1028,6 +1052,11 @@ table.ag-table { width: 100%; border-collapse: collapse; font-size: 13px; }
 .dev-row.other { background: #fffdf8; cursor: not-allowed; }
 .dev-row.other:hover { background: #fffdf8; }
 .dev-row.other .did { color: #7c2d12; }
+.dev-row.virtual { background: #faf8ff; cursor: default; }
+.dev-row.virtual:hover { background: #faf8ff; }
+.dev-row.virtual .did { font-family: inherit; color: #5b21b6; }
+.dev-row.virtual input[type="checkbox"] { accent-color: #7c3aed; opacity: .85; }
+.ag-dev-chip.virtual { background: #f5f3ff; color: #6d28d9; border-color: #ddd6fe; font-family: inherit; }
 
 /* toast */
 .ag-toast {

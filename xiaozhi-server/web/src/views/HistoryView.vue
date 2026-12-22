@@ -9,7 +9,8 @@ const keyword = ref('')
 const deviceFilter = ref('')
 const limit = 20
 const offset = ref(0)
-const loading = ref(false)
+const loading = ref(true)
+const refreshing = ref(false)
 const clearConfirm = ref(false)
 const msg = ref('')
 const activationDevices = ref([])
@@ -39,8 +40,11 @@ const deviceOptions = computed(() => {
   return out
 })
 
-async function load() {
-  loading.value = true
+// silent=true 用于后台轮询/手动刷新：不进入整页 loading 态，保留已渲染列表，
+// 避免 v-if 切换把列表节点卸载重建导致滚动条回弹。
+async function load({ silent = false } = {}) {
+  if (silent) refreshing.value = true
+  else loading.value = true
   try {
     const params = new URLSearchParams({
       limit: String(limit),
@@ -60,7 +64,8 @@ async function load() {
   } catch (e) {
     msg.value = '加载失败：' + e.message
   } finally {
-    loading.value = false
+    if (silent) refreshing.value = false
+    else loading.value = false
   }
 }
 
@@ -108,13 +113,22 @@ function fmtLatency(ms) {
 }
 
 let timer = null
+function onVisible() {
+  // 从后台切回来时补一次刷新
+  if (!document.hidden) load({ silent: true })
+}
 onMounted(() => {
   load()
   // 真机对话完成后记录是实时写入的；页面停留时自动刷新，避免看不到最新一轮
-  timer = setInterval(load, 5000)
+  timer = setInterval(() => {
+    if (document.hidden) return
+    load({ silent: true })
+  }, 5000)
+  document.addEventListener('visibilitychange', onVisible)
 })
 onUnmounted(() => {
   if (timer) clearInterval(timer)
+  document.removeEventListener('visibilitychange', onVisible)
 })
 </script>
 
@@ -153,8 +167,8 @@ onUnmounted(() => {
           <option v-for="d in deviceOptions" :key="d.id" :value="d.id">{{ d.label }}</option>
         </select>
         <button class="btn" @click="search">搜索</button>
-        <button class="btn ghost" @click="load">刷新</button>
-        <span class="auto-tip">每 5 秒自动刷新</span>
+        <button class="btn ghost" @click="load({ silent: true })">刷新</button>
+        <span class="auto-tip">{{ refreshing ? '刷新中…' : '每 5 秒自动刷新' }}</span>
         <button class="btn ghost" @click="clearConfirm = !clearConfirm">清空</button>
       </div>
 
@@ -165,7 +179,7 @@ onUnmounted(() => {
       </div>
       <div v-if="msg" class="hint">{{ msg }}</div>
 
-      <div v-if="loading" class="empty">加载中…</div>
+      <div v-if="loading && records.length === 0" class="empty">加载中…</div>
       <div v-else-if="records.length === 0" class="empty">
         <div class="big">◷</div>暂无对话记录<br />
         <span class="sub">设备完成一轮对话后会自动记录</span>

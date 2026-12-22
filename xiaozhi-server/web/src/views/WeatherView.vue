@@ -1,6 +1,8 @@
 <script setup>
 import { ref, reactive, computed, onMounted } from 'vue'
 import { api } from '../api'
+import CityPicker from '../components/CityPicker.vue'
+import TimezonePicker from '../components/TimezonePicker.vue'
 
 const form = reactive({
   default_provider: 'qweather',
@@ -12,8 +14,6 @@ const form = reactive({
 const view = ref(null)
 const busy = ref(false)
 const result = ref(null)
-const testCity = ref('')
-const testProvider = ref('')
 
 // 两个源的申请 / 文档外链，点击卡片上的图标可直接打开
 const SOURCE_LINKS = {
@@ -42,15 +42,14 @@ async function load() {
     form.default_city = view.value.default_city || '北京'
     form.timezone = view.value.timezone || 'Asia/Shanghai'
     // 密钥只显示脱敏状态，绝不用脱敏值回填输入框
-    if (!testCity.value) testCity.value = view.value.detected_city || view.value.default_city || ''
-  } catch (e) { /* 轮询会重试 */ }
+  } catch (e) { /* 首次加载失败可手动重试 */ }
 }
 
 async function testConn() {
   busy.value = true
   result.value = null
   try {
-    const r = await api.weatherTest({ city: testCity.value, provider: testProvider.value })
+    const r = await api.weatherTest({ city: form.default_city })
     result.value = r.ok
       ? { ok: true, text: `查询成功｜${r.provider} · ${r.city} ${r.text} ${r.temp}℃（体感 ${r.feels_like}℃，湿度 ${r.humidity}%）` }
       : { ok: false, text: r.error || '测试失败' }
@@ -97,7 +96,7 @@ onMounted(load)
       </div>
 
       <div class="note">
-        对设备说「今天天气怎么样」「现在几点」即可触发。城市没说时自动按后台公网 IP 定位；
+        对设备说「今天天气怎么样」「现在几点」即可触发。城市没说时优先按后台公网 IP 定位，定位失败才用下方默认城市；
         报时零依赖随时可用。两个数据源可分别配置，但<b>只能选一个作为默认源</b>，对话时只用默认源查询。
       </div>
 
@@ -185,25 +184,21 @@ onMounted(load)
 
       <div class="section-label">③ 公共设置</div>
       <div class="form-grid">
-        <label class="field">
-          <span>兜底城市</span>
-          <input v-model="form.default_city" type="text" placeholder="北京" />
-        </label>
-        <label class="field">
-          <span>报时时区 <em>（同时用于 Open-Meteo 预报）</em></span>
-          <input v-model="form.timezone" type="text" placeholder="Asia/Shanghai" />
-        </label>
+        <div class="field">
+          <span>默认城市 <em>（IP 定位失败时的兜底；下方「测试查询」也用它，不会单独保存测试城市）</em></span>
+          <CityPicker v-model="form.default_city" :provider="form.default_provider" placeholder="搜索城市，如 北京、深圳、东京" />
+          <div v-if="view?.detected_city" class="field-hint">当前公网 IP 定位城市：{{ view.detected_city }}（定位成功时优先使用它）</div>
+        </div>
+        <div class="field">
+          <span>报时时区 <em>（同时用于 Open-Meteo 预报；支持搜索选择或手动输入 IANA 名称）</em></span>
+          <TimezonePicker v-model="form.timezone" />
+        </div>
       </div>
 
       <div class="actions">
         <button type="button" class="btn" :disabled="busy" @click="testConn">测试查询</button>
         <button type="button" class="btn primary" :disabled="busy" @click="save">保存并生效</button>
-        <select v-model="testProvider" class="city-input" title="测试查询使用的源">
-          <option value="">跟随默认源</option>
-          <option value="qweather">和风天气</option>
-          <option value="openmeteo">Open-Meteo</option>
-        </select>
-        <input v-model="testCity" class="city-input" type="text" placeholder="测试城市，如 北京" />
+        <span class="test-city-tip">测试城市：<b>{{ form.default_city || view?.default_city || '北京' }}</b></span>
         <span v-if="busy" class="busy">处理中…</span>
       </div>
 
@@ -260,7 +255,9 @@ onMounted(load)
 .btn { border: 0; background: var(--brand); color: #fff; padding: 9px 16px; border-radius: 8px; font-size: 13px; font-weight: 600; cursor: pointer; }
 .btn.primary { background: #0f9d6e; }
 .btn:disabled { opacity: .55; cursor: not-allowed; }
-.city-input { border: 1px solid var(--line); border-radius: 8px; padding: 9px 11px; font-size: 13px; outline: none; }
+.field-hint { font-size: 11px; color: var(--muted); line-height: 1.5; }
+.test-city-tip { font-size: 12px; color: var(--muted); }
+.test-city-tip b { color: var(--ink); font-weight: 600; }
 .busy { font-size: 12px; color: var(--muted); }
 .result { margin-top: 15px; padding: 11px 13px; border-radius: 8px; font-size: 12.5px; line-height: 1.6; word-break: break-all; }
 .result.ok { background: #e7f8f1; color: #0b7a55; border: 1px solid #bcebd8; }

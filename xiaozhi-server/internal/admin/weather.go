@@ -212,6 +212,87 @@ func (s *Server) weatherSave(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// weatherCityOption 城市搜索候选：Name 存入配置（标准城市名），Province 用于展示消歧。
+type weatherCityOption struct {
+	Name     string `json:"name"`
+	Province string `json:"province,omitempty"`
+	Label    string `json:"label"`
+}
+
+// weatherCities 城市搜索联想，供后台「默认城市」搜索选择使用。
+// 优先用当前/指定数据源的地理编码；源未配置或失败时退回免密钥的 Open-Meteo。
+func (s *Server) weatherCities(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	q := strings.TrimSpace(r.URL.Query().Get("q"))
+	if q == "" {
+		writeJSON(w, map[string]any{"cities": []weatherCityOption{}})
+		return
+	}
+	cfg, holder := s.currentWeather(r)
+	prov := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("provider")))
+	if prov == "" {
+		prov = cfg.EffectiveProvider()
+	}
+	candidates := make([]weather.WeatherProvider, 0, 2)
+	if prov == cfg.EffectiveProvider() && holder != nil && holder.Get() != nil {
+		candidates = append(candidates, holder.Get())
+	}
+	if p, err := weather.NewFor(cfg, prov); err == nil && p != nil {
+		candidates = append(candidates, p)
+	}
+	if prov != "openmeteo" && prov != "open-meteo" {
+		if p, err := weather.NewFor(cfg, "openmeteo"); err == nil && p != nil {
+			candidates = append(candidates, p)
+		}
+	}
+
+	var locs []weather.Location
+	var lastErr error
+	for _, p := range candidates {
+		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+		got, err := p.Search(ctx, q)
+		cancel()
+		if err == nil && len(got) > 0 {
+			locs, lastErr = got, nil
+			break
+		}
+		if err != nil {
+			lastErr = err
+		}
+	}
+
+	out := make([]weatherCityOption, 0, len(locs))
+	seen := make(map[string]bool, len(locs))
+	for _, loc := range locs {
+		full := strings.TrimSpace(loc.Name)
+		if full == "" {
+			continue
+		}
+		name, province := full, ""
+		if i := strings.Index(full, "·"); i >= 0 {
+			province = strings.TrimSpace(full[:i])
+			name = strings.TrimSpace(full[i+len("·"):])
+		}
+		if name == "" {
+			name = full
+		}
+		key := province + "|" + name
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, weatherCityOption{Name: name, Province: province, Label: full})
+	}
+	resp := map[string]any{"cities": out}
+	if len(out) == 0 && lastErr != nil && !strings.Contains(lastErr.Error(), "没找到城市") {
+		resp["error"] = friendlyWeatherErr(lastErr)
+	}
+	writeJSON(w, resp)
+}
+
 // weatherTest 用当前（或请求临时）配置真实查询一次，验证凭据与连通性。
 func (s *Server) weatherTest(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {

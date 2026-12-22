@@ -46,6 +46,7 @@ export const api = {
   llmLogsClear: () => post('/api/admin/llm/logs/clear', {}),
   weather: () => get('/api/admin/weather'),
   weatherTest: (data) => post('/api/admin/weather/test', data),
+  weatherCities: (q, provider) => get('/api/admin/weather/cities?q=' + encodeURIComponent(q) + (provider ? '&provider=' + encodeURIComponent(provider) : '')),
   weatherSave: (data) => post('/api/admin/weather', data),
   news: () => get('/api/admin/news'),
   newsTest: (data) => post('/api/admin/news/test', data),

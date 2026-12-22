@@ -120,7 +120,7 @@ func (q *qweather) Search(ctx context.Context, city string) ([]Location, error) 
 	if city == "" {
 		return nil, fmt.Errorf("城市名为空")
 	}
-	query := url.Values{"location": {city}, "number": {"3"}, "lang": {"zh"}}
+	query := url.Values{"location": {city}, "number": {"6"}, "lang": {"zh"}}
 	body, err := q.do(ctx, "/geo/v2/city/lookup", query)
 	if err != nil {
 		return nil, err
