@@ -31,9 +31,10 @@ type MusicAudioHTTP struct {
 func NewMusicAudioHTTP(baseURL string) *MusicAudioHTTP {
 	return &MusicAudioHTTP{
 		baseURL: baseURL,
-		// 转码 4 分钟 mp3 实测约 3~5 秒，留足余量；不走系统代理（CDN 直连）。
+		// 转码 4 分钟 mp3 实测约 3~5 秒；儿童故事单集可到 15 分钟，留足余量。
+		// 不走系统代理（CDN 直连）。
 		client: &http.Client{
-			Timeout: 120 * time.Second,
+			Timeout: 240 * time.Second,
 			Transport: &http.Transport{
 				Proxy:               nil, // 显式禁用：音乐 CDN 走代理常 502
 				MaxIdleConnsPerHost: 2,

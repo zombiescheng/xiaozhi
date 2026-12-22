@@ -47,6 +47,55 @@ func TestRuntimeOverridesSurviveRecreation(t *testing.T) {
 	}
 }
 
+func TestUpdateStoryPreservesOtherSections(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yaml")
+	base := "server:\n  listen_addr: ':8000'\nnews:\n  provider: chinanews\n  cache_minutes: 10\n"
+	if err := os.WriteFile(path, []byte(base), 0600); err != nil {
+		t.Fatal(err)
+	}
+	next := StoryConfig{
+		Provider: "rss", CacheMinutes: 30, MaxDurationSec: 600, MaxSizeMB: 20,
+		Feeds: []StoryFeedConfig{
+			{Name: "源A", URL: "https://example.com/a.xml", Category: "睡前故事"},
+			{Name: "源B", URL: "https://example.com/b.xml", Category: "成语故事"},
+		},
+	}
+	if err := UpdateStory(path, next); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(b)
+	if !strings.Contains(text, "provider: chinanews") || !strings.Contains(text, "listen_addr: ':8000'") {
+		t.Fatal("其它配置段被破坏")
+	}
+	c, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Story.Provider != "rss" || c.Story.CacheMinutes != 30 || c.Story.MaxDurationSec != 600 || c.Story.MaxSizeMB != 20 {
+		t.Fatalf("story 标量字段回读异常: %+v", c.Story)
+	}
+	if len(c.Story.Feeds) != 2 || c.Story.Feeds[0].Name != "源A" || c.Story.Feeds[1].Category != "成语故事" {
+		t.Fatalf("story feeds 回读异常: %+v", c.Story.Feeds)
+	}
+	// 空 feeds 写回后应能被继续加载（避免旧订阅源残留）
+	next.Feeds = nil
+	if err := UpdateStory(path, next); err != nil {
+		t.Fatal(err)
+	}
+	c, err = Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(c.Story.Feeds) != 0 {
+		t.Fatalf("清空 feeds 后仍残留: %+v", c.Story.Feeds)
+	}
+}
+
 func TestCheckedInProfilesHaveNoKeys(t *testing.T) {
 	paths, err := filepath.Glob("../../configs/*.yaml")
 	if err != nil || len(paths) == 0 {

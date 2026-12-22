@@ -74,6 +74,24 @@ type Config struct {
 	Music        MusicConfig      `yaml:"music"`
 	Weather      WeatherConfig    `yaml:"weather"`
 	News         NewsConfig       `yaml:"news"`
+	Story        StoryConfig      `yaml:"story"`
+}
+
+// StoryFeedConfig 一条儿童故事 RSS 订阅源。Category 是给该源故事打的默认分类，
+// 单集还会根据标题/简介自动细分类（成语、寓言、科普等）。
+type StoryFeedConfig struct {
+	Name     string `yaml:"name" json:"name"`
+	URL      string `yaml:"url" json:"url"`
+	Category string `yaml:"category" json:"category"`
+}
+
+// StoryConfig 儿童故事数据源配置。当前实现 rss（播客 RSS，无需密钥）。
+type StoryConfig struct {
+	Provider       string            `yaml:"provider" json:"provider"`                 // rss
+	Feeds          []StoryFeedConfig `yaml:"feeds" json:"feeds"`                       // RSS 订阅源列表
+	CacheMinutes   int               `yaml:"cache_minutes" json:"cache_minutes"`       // RSS 缓存分钟数，默认 60
+	MaxDurationSec int               `yaml:"max_duration_sec" json:"max_duration_sec"` // 单集最长时长（秒），默认 900
+	MaxSizeMB      int               `yaml:"max_size_mb" json:"max_size_mb"`           // 单集最大文件大小（MB），默认 30
 }
 
 // DatabaseConfig SQLite 持久化配置（M4）。
@@ -564,6 +582,19 @@ func (c *Config) defaults() {
 	if c.Activation.TimeoutMS <= 0 {
 		c.Activation.TimeoutMS = 3000
 	}
+	// 儿童故事：RSS 播客源缺省值。
+	if strings.TrimSpace(c.Story.Provider) == "" {
+		c.Story.Provider = "rss"
+	}
+	if c.Story.CacheMinutes <= 0 {
+		c.Story.CacheMinutes = 60
+	}
+	if c.Story.MaxDurationSec <= 0 {
+		c.Story.MaxDurationSec = 900
+	}
+	if c.Story.MaxSizeMB <= 0 {
+		c.Story.MaxSizeMB = 30
+	}
 	// play_base_url 决定设备拿到的拉流地址：必须是设备能访问的局域网 IP。
 	// 留空、或填了 127.0.0.1 / localhost，等于让 ESP32 连它自己，一律改写为自动探测。
 	if c.Music.PlayBaseURL == "" ||
@@ -801,6 +832,49 @@ func UpdateNews(path string, n NewsConfig) error {
 		Kind: yaml.ScalarNode, Tag: "!!int", Value: fmt.Sprintf("%d", n.CacheMinutes)})
 	setNode(newsNode, "max_items", &yaml.Node{
 		Kind: yaml.ScalarNode, Tag: "!!int", Value: fmt.Sprintf("%d", n.MaxItems)})
+	out, err := yaml.Marshal(&doc)
+	if err != nil {
+		return fmt.Errorf("序列化配置: %w", err)
+	}
+	return writePrivate(path, out)
+}
+
+// UpdateStory 只更新配置文件中 story 段的字段，保留其它内容与注释。
+func UpdateStory(path string, s StoryConfig) error {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return fmt.Errorf("读取配置 %s: %w", path, err)
+	}
+	var doc yaml.Node
+	if err := yaml.Unmarshal(b, &doc); err != nil {
+		return fmt.Errorf("解析配置 %s: %w", path, err)
+	}
+	if len(doc.Content) == 0 {
+		return fmt.Errorf("配置 %s 为空", path)
+	}
+	root := doc.Content[0]
+	storyNode := mapChild(root, "story")
+	if storyNode == nil {
+		storyNode = &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
+		root.Content = append(root.Content,
+			&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "story"}, storyNode)
+	}
+	setScalar(storyNode, "provider", s.Provider)
+	feeds := &yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq"}
+	for _, f := range s.Feeds {
+		item := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
+		setScalar(item, "name", f.Name)
+		setScalar(item, "url", f.URL)
+		setScalar(item, "category", f.Category)
+		feeds.Content = append(feeds.Content, item)
+	}
+	setNode(storyNode, "feeds", feeds)
+	setNode(storyNode, "cache_minutes", &yaml.Node{
+		Kind: yaml.ScalarNode, Tag: "!!int", Value: fmt.Sprintf("%d", s.CacheMinutes)})
+	setNode(storyNode, "max_duration_sec", &yaml.Node{
+		Kind: yaml.ScalarNode, Tag: "!!int", Value: fmt.Sprintf("%d", s.MaxDurationSec)})
+	setNode(storyNode, "max_size_mb", &yaml.Node{
+		Kind: yaml.ScalarNode, Tag: "!!int", Value: fmt.Sprintf("%d", s.MaxSizeMB)})
 	out, err := yaml.Marshal(&doc)
 	if err != nil {
 		return fmt.Errorf("序列化配置: %w", err)

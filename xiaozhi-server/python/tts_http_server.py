@@ -142,7 +142,7 @@ def _mp3_to_opus_frames(mp3_bytes: bytes) -> list[bytes]:
             "-application", "audio", "-vbr", "on",
             "-f", "ogg", ogg_path,
         ]
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
         if r.returncode != 0:
             raise RuntimeError(f"ffmpeg 编码 Opus 失败: {r.stderr.strip()}")
 
@@ -157,8 +157,8 @@ def _mp3_to_opus_frames(mp3_bytes: bytes) -> list[bytes]:
     return frames
 
 
-def _fetch_audio(url: str, max_bytes: int = 24 * 1024 * 1024,
-                 timeout: float = 40.0) -> bytes:
+def _fetch_audio(url: str, max_bytes: int = 48 * 1024 * 1024,
+                 timeout: float = 90.0) -> bytes:
     """下载音频直链（mp3）。
 
     必须绕开系统代理：音乐 CDN 是公网直连，走代理常常 502/超时；
@@ -200,7 +200,7 @@ def audio_url_to_opus_frames(url: str, max_ms: int = 240000) -> list[bytes]:
     frames = _mp3_to_opus_frames(raw)
     limit = max(1, max_ms // FRAME_MS)
     if len(frames) > limit:
-        print(f"[tts] 音乐 {len(frames)} 帧超过 {max_ms}ms 上限，截断到 {limit} 帧", flush=True)
+        print(f"[tts] 音频 {len(frames)} 帧超过 {max_ms}ms 上限，截断到 {limit} 帧", flush=True)
         frames = frames[:limit]
     return frames
 

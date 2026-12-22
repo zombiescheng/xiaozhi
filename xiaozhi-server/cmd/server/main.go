@@ -29,6 +29,7 @@ import (
 	"github.com/local/xiaozhi-server/internal/pipeline"
 	"github.com/local/xiaozhi-server/internal/protocol"
 	"github.com/local/xiaozhi-server/internal/store"
+	"github.com/local/xiaozhi-server/internal/story"
 	"github.com/local/xiaozhi-server/internal/tenant"
 	"github.com/local/xiaozhi-server/internal/tool"
 	"github.com/local/xiaozhi-server/internal/user"
@@ -151,6 +152,27 @@ func main() {
 	}
 	newsHolder := tool.NewNewsHolder(newsProvider)
 
+	// 儿童故事 provider（RSS 播客源，无需密钥）。构造失败不致命，
+	// 工具始终注册、由 Execute 返回友好提示，后台保存配置后 Swap 即可生效。
+	var storyProvider story.StoryProvider
+	if sp, e := story.New(story.Config{
+		Provider: cfg.Story.Provider,
+		Feeds: func() []story.FeedConfig {
+			out := make([]story.FeedConfig, 0, len(cfg.Story.Feeds))
+			for _, f := range cfg.Story.Feeds {
+				out = append(out, story.FeedConfig{Name: f.Name, URL: f.URL, Category: f.Category})
+			}
+			return out
+		}(),
+		CacheMinutes: cfg.Story.CacheMinutes, MaxDurationSec: cfg.Story.MaxDurationSec, MaxSizeMB: cfg.Story.MaxSizeMB,
+	}); e == nil {
+		storyProvider = sp
+		log.Printf("儿童故事源就绪: rss，%d 个订阅源", len(cfg.Story.Feeds))
+	} else {
+		log.Printf("儿童故事 provider 未就绪（%v）；tell_story 将返回未配置提示", e)
+	}
+	storyHolder := tool.NewStoryHolder(storyProvider)
+
 	for _, name := range cfg.Tools.Enabled {
 		switch name {
 		case "music_play":
@@ -163,6 +185,8 @@ func main() {
 			_ = tools.Register(tool.NewWeatherToolAlways(weatherHolder, ipLocator))
 		case "get_news":
 			_ = tools.Register(tool.NewNewsTool(newsHolder))
+		case "tell_story":
+			_ = tools.Register(tool.NewStoryTool(storyHolder, musicStore, cfg.Music.PlayBaseURL))
 		default:
 			log.Printf("未知工具 %s，已跳过", name)
 		}
@@ -294,6 +318,7 @@ func main() {
 		SetHistory(histStore).SetMusic(musicClient, musicStore).SetMusicCalls(callStore).SetLogBuffer(logBuf).
 		SetWeather(weatherHolder, ipLocator, wcfg).
 		SetNews(newsHolder, cfg.News).
+		SetStory(storyHolder, cfg.Story).
 		SetActivation(activationMgr).
 		SetAgents(agentMgr).
 		SetUsers(users).

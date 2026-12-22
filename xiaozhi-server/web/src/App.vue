@@ -10,6 +10,7 @@ import HistoryView from './views/HistoryView.vue'
 import MusicHubView from './views/MusicHubView.vue'
 import WeatherView from './views/WeatherView.vue'
 import NewsView from './views/NewsView.vue'
+import StoryView from './views/StoryView.vue'
 import TTSView from './views/TTSView.vue'
 import SystemLogsView from './views/SystemLogsView.vue'
 import ChatWidget from './components/ChatWidget.vue'
@@ -23,6 +24,7 @@ const nav = [
   { key: 'music', label: '音源与音乐', icon: '♫', comp: MusicHubView },
   { key: 'weather', label: '天气与报时', icon: '☼', comp: WeatherView },
   { key: 'news', label: '新闻资讯', icon: '▤', comp: NewsView },
+  { key: 'story', label: '儿童故事', icon: '❖', comp: StoryView },
   { key: 'tts', label: '语音合成', icon: '◖', comp: TTSView },
   { key: 'syslogs', label: '系统日志', icon: '▤', comp: SystemLogsView },
 ]

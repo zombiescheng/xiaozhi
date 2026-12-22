@@ -757,9 +757,10 @@ func (p *Pipeline) run(parent context.Context, sess *session.Context, audioIn []
 	synthCh := make(chan string, 16)  // 待合成句子（有序）
 	audioCh := make(chan []byte, 512) // 待下发 Opus 帧（有序：TTS 在前，音乐在后）
 
-	// 音乐帧：工具调用一返回就开始后台转码，与第二轮 LLM 播报并行，
-	// 避免「正在为你播放」说完后干等几秒才出音乐。
+	// 音乐/故事帧：工具调用一返回就开始后台转码，与第二轮 LLM 播报并行，
+	// 避免「正在为你播放」说完后干等几秒才出声音。
 	var musicCh chan musicFrames
+	var storyPlayback bool
 
 	// TTS worker：串行合成，保证句子顺序（并发调 edge-tts 易触发令牌冲突）。
 	var synthWG sync.WaitGroup
@@ -1012,12 +1013,21 @@ func (p *Pipeline) run(parent context.Context, sess *session.Context, audioIn []
 						if song == "" {
 							song = "这首"
 						}
+						maxMS := musicMaxMS
+						// 儿童故事单集通常 5~15 分钟：按故事时长放宽截断上限。
+						if mt, _ := res.Data["media_type"].(string); mt == "story" {
+							storyPlayback = true
+							maxMS = storyMaxMS
+							if d, ok := res.Data["duration_sec"].(int); ok && d > 0 {
+								maxMS = (d + 3) * 1000
+							}
+						}
 						musicCh = make(chan musicFrames, 1)
-						go func(u, name string) {
+						go func(u, name string, maxMS int) {
 							t0 := time.Now()
-							frames, err := p.musicAudio.Frames(ctx, u, musicMaxMS)
+							frames, err := p.musicAudio.Frames(ctx, u, maxMS)
 							musicCh <- musicFrames{frames: frames, err: err, song: name, cost: time.Since(t0)}
-						}(playURL, song)
+						}(playURL, song, maxMS)
 					}
 				}
 			}
@@ -1082,8 +1092,13 @@ func (p *Pipeline) run(parent context.Context, sess *session.Context, audioIn []
 					}
 				}
 			}
-		case <-time.After(musicTranscodeTimeout):
-			log.Printf("[pipeline] 会话 %s 音乐转码超时，跳过播放", sess.SessionID)
+		case <-time.After(func() time.Duration {
+			if storyPlayback {
+				return storyTranscodeTimeout
+			}
+			return musicTranscodeTimeout
+		}()):
+			log.Printf("[pipeline] 会话 %s 音乐/故事转码超时，跳过播放", sess.SessionID)
 		case <-ctx.Done():
 		}
 	}
@@ -1112,8 +1127,14 @@ func (p *Pipeline) run(parent context.Context, sess *session.Context, audioIn []
 // 和用户打断留出余地（音乐固件无上限，这里只限制普通固件这条通道）。
 const musicMaxMS = 240000
 
+// storyMaxMS 单集故事默认最长播放时长（15 分钟）；工具会按实际 duration_sec 覆盖。
+const storyMaxMS = 900000
+
 // musicTranscodeTimeout 转码等待上限：ffmpeg 转 4 分钟 mp3 实测 3~5 秒。
 const musicTranscodeTimeout = 45 * time.Second
+
+// storyTranscodeTimeout 故事单集更长，下载 + 转码留更充足的等待时间。
+const storyTranscodeTimeout = 180 * time.Second
 
 // musicFrames 转码结果。
 type musicFrames struct {

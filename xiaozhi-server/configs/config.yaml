@@ -44,7 +44,8 @@ capabilities:
 
 tools:
   # get_time 报时（本地零依赖）；get_weather 天气（需 weather 段）；get_news 新闻（RSS，无需密钥）
-  enabled: ["music_play", "get_time", "get_weather", "get_news"]
+  # tell_story 儿童故事（播客 RSS，真人录制音频，无需密钥）
+  enabled: ["music_play", "get_time", "get_weather", "get_news", "tell_story"]
 
 session:
   memory_turns: 10
@@ -106,3 +107,30 @@ news:
   categories: []
   cache_minutes: 10         # RSS 缓存分钟数，避免频繁请求官方源
   max_items: 8              # 单次最多返回条数
+
+# 儿童故事（播客 RSS 故事源，真人录制音频，开箱即用；管理台「儿童故事」页可增删订阅源）
+story:
+  provider: rss
+  # 订阅源：name 显示名 / category 默认分类（单集还会按标题细分成语、寓言、科普等）
+  feeds:
+    - name: "儿童睡前故事|365夜童话"
+      url: "https://www.ximalaya.com/album/48272808.xml"
+      category: "童话故事"
+    - name: "一千零一夜合集"
+      url: "https://www.ximalaya.com/album/257813.xml"
+      category: "睡前故事"
+    - name: "成语故事|寓言|安徒生童话|伊索寓言"
+      url: "https://www.ximalaya.com/album/127339145.xml"
+      category: "成语故事"
+    - name: "呆呆虎儿童睡前故事"
+      url: "https://www.ximalaya.com/album/57740134.xml"
+      category: "睡前故事"
+    - name: "3-6岁儿童科学百科故事"
+      url: "https://www.ximalaya.com/album/60789081.xml"
+      category: "科普故事"
+    - name: "中国神话故事"
+      url: "https://www.ximalaya.com/album/84674973.xml"
+      category: "神话故事"
+  cache_minutes: 60         # 订阅源缓存分钟数
+  max_duration_sec: 900     # 单集最长时长（秒），超过则跳过（避免超长/超大文件拖慢转码）
+  max_size_mb: 30           # 单集最大文件大小（MB），超过则跳过

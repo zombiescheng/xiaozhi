@@ -39,6 +39,8 @@ type Server struct {
 	weatherCfg     weather.Config       // M4: 当前天气配置（含真实密钥）
 	newsHolder     *tool.NewsHolder     // 新闻 provider（可热替换）
 	newsCfg        config.NewsConfig    // 当前新闻配置
+	storyHolder    *tool.StoryHolder    // 儿童故事 provider（可热替换）
+	storyCfg       config.StoryConfig   // 当前儿童故事配置
 	activation     *activation.Manager  // 设备自报验证码绑定状态机
 	agents         *agent.Manager       // 智能体管理
 	webChatWS      *protocol.WSServer   // 管理台网页对话通道（免设备绑定，按登录账号归属）
@@ -107,6 +109,11 @@ func (s *Server) Register(mux *http.ServeMux) {
 	mux.HandleFunc("/api/admin/weather/cities", s.weatherCities)
 	mux.HandleFunc("/api/admin/news", s.news)
 	mux.HandleFunc("/api/admin/news/test", s.newsTest)
+	mux.HandleFunc("/api/admin/story", s.story)
+	mux.HandleFunc("/api/admin/story/test", s.storyTest)
+	mux.HandleFunc("/api/admin/story/preview", s.storyPreview)
+	mux.HandleFunc("/api/admin/story/sync", s.storySync)
+	mux.HandleFunc("/api/admin/story/discover", s.storyDiscover)
 	mux.HandleFunc("/api/admin/tts", s.ttsInfo)
 	mux.HandleFunc("/api/admin/tts/activate", s.ttsActivate)
 	mux.HandleFunc("/api/admin/tts/preview", s.ttsPreview)

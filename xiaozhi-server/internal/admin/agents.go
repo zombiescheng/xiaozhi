@@ -61,9 +61,10 @@ func (s *Server) agentOptions(w http.ResponseWriter, r *http.Request) {
 	features := make([]map[string]any, 0, len(toolNames))
 	labels := map[string]string{
 		"music_play": "听歌", "get_time": "查时间", "get_weather": "查天气", "get_news": "查新闻",
+		"tell_story": "讲故事",
 	}
 	// 按固定顺序输出，保证界面稳定。
-	order := []string{"music_play", "get_time", "get_weather", "get_news"}
+	order := []string{"music_play", "get_time", "get_weather", "get_news", "tell_story"}
 	seen := make(map[string]bool, len(toolNames))
 	for _, n := range toolNames {
 		seen[n] = true
